@@ -1068,6 +1068,11 @@ async function scanDevices() {
   try {
     if (!bridgeAvailable()) throw new Error('il ponte ESP32 non è collegato');
     if (!bridge || !bridge.scan) bridge = await fetchBridgeConfig();
+    if (bridge.ota) {
+      devMessage('Il ponte è in Wi-Fi solo per l\u2019aggiornamento, quindi la ricerca è spenta. Dopo l\u2019aggiornamento torna in Bluetooth.', 'err');
+      $('btnScan').disabled = false;
+      return;
+    }
     if (!bridge.scan) {
       devMessage(`L\u2019ESP32 ha ancora la versione ${bridge.fw || 'vecchia'}, che non sa cercare i dispositivi. Aggiornalo alla 1.3 da Impostazioni → Aggiorna firmware.`, 'err');
       return;
