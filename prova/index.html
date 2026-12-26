@@ -99,6 +99,31 @@
   .actions button { padding: 0 6px; font-size: 14px; }
   .actions button.rec { background: var(--accent); border-color: var(--accent); color: #fff; }
 
+  .actions.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+  /* Dispositivi Bluetooth */
+  .linkCard { display: flex; flex-direction: column; gap: 10px; }
+  .linkCard p { margin: 0; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  .linkCard b { font-size: 16px; }
+  .devList { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
+  .dev { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px; padding: 10px 14px; text-align: left;
+    background: var(--bg); }
+  .dev.likely { border-color: var(--ok); }
+  .dev.busy { border-color: var(--warn); }
+  .dev[disabled] { opacity: .55; }
+  .dev .txt { flex: 1; min-width: 0; }
+  .dev .nm { font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dev .sub { font-size: 12px; font-weight: 400; color: var(--muted); margin-top: 2px; }
+  .dev.likely .sub { color: var(--ok); }
+  .sig { display: flex; align-items: flex-end; gap: 2px; height: 16px; flex-shrink: 0; }
+  .sig i { width: 4px; border-radius: 1px; background: var(--line); }
+  .sig i.on { background: var(--text); }
+  .spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--text);
+    display: inline-block; vertical-align: -2px; margin-right: 8px; animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #devMsg { font-size: 14px; line-height: 1.45; margin: 0; }
+  #devMsg.err { color: var(--warn); } #devMsg.good { color: var(--ok); }
+
   /* Pannelli */
   dialog { background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 20px;
     padding: 18px; width: min(480px, calc(100vw - 24px)); max-height: 85vh; overflow: auto; }
@@ -160,6 +185,13 @@
 
     <div class="alarmBox hidden" id="alarmBox"></div>
 
+    <!-- Visibile finché l'ESP32 non è collegato al CAN2IP -->
+    <section class="card linkCard hidden" id="linkCard">
+      <b id="linkTitle"></b>
+      <p id="linkText"></p>
+      <button class="primary" id="btnLinkScan">Cerca dispositivi Bluetooth</button>
+    </section>
+
     <section class="warm cold" id="warm">
       <div class="tag" id="warmTag">Fase 1 · Motore freddo</div>
       <div class="title num" id="warmTitle">Guida dolce</div>
@@ -207,9 +239,10 @@
 
     <section class="grid" id="tiles"></section>
 
-    <section class="actions">
+    <section class="actions four">
       <button id="btnRec">● Registra</button>
       <button id="btnRaw">Dati</button>
+      <button id="btnDevices">Dispositivi</button>
       <button id="btnSettings">Impostazioni</button>
     </section>
   </main>
@@ -222,6 +255,7 @@
 
   <div id="bridgeSettings">
     <h3>CAN2IP</h3>
+    <div class="row" style="margin:8px 0"><button type="button" id="btnSetScan">Cerca dispositivi Bluetooth</button></div>
     <div class="field"><span>Nome Bluetooth</span><input type="text" id="setCname" maxlength="40" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
     <div class="field"><span>MAC <small class="label">(facoltativo)</small></span><input type="text" id="setCmac" maxlength="17" placeholder="AA:BB:CC:DD:EE:FF" autocapitalize="characters" autocorrect="off" spellcheck="false"></div>
     <div class="field"><span>PIN <small class="label">(vuoto = nessuno)</small></span><input type="text" id="setCpin" maxlength="16" inputmode="numeric" autocorrect="off"></div>
@@ -272,6 +306,16 @@
   <div class="row" style="margin-top:10px"><button id="btnOpenUpdate">Aggiorna firmware</button></div>
 
   <div class="row"><button id="btnTestSound">Prova suoni</button><button id="btnCloseSettings">Annulla</button><button class="primary" id="btnSaveSettings">Salva</button></div>
+</dialog>
+
+<!-- Dispositivi Bluetooth visti dall'ESP32 -->
+<dialog id="dlgDevices">
+  <h2>Dispositivi Bluetooth</h2>
+  <p id="devMsg"></p>
+  <div class="field hidden" id="devPinRow"><span>PIN del CAN2IP</span><input type="text" id="devPin" maxlength="16" inputmode="numeric" autocorrect="off"></div>
+  <div class="devList" id="devList"></div>
+  <p class="label hint" id="devHelp">Il CAN2IP non c'è? Accendi il quadro, metti l'opzione <b>6.5 su YES</b> e scollega altri telefoni o app dal CAN2IP. Poi cerca di nuovo.</p>
+  <div class="row"><button id="btnCloseDevices">Chiudi</button><button class="primary" id="btnScan">Cerca di nuovo</button></div>
 </dialog>
 
 <!-- Aggiornamento firmware -->
@@ -806,9 +850,14 @@ function onBleChunk(text) {
     if (!m) break;
     const msg = m[0];
     bleBuf = bleBuf.slice(m.index + msg.length);
-    if (msg[0] === '[') { handleFrame(msg); setStatus('Collegato · dati in arrivo', 'ok'); }
-    else if (msg === '<S:CAN2IP_SEARCH>') setStatus('Ponte collegato · cerco il CAN2IP…', 'wait');
-    else if (msg === '<S:CAN2IP_OK>' && Date.now() - state.lastFrameAt > 3000) setStatus('CAN2IP collegato · in attesa dati', 'wait');
+    if (msg.startsWith('<L:')) onLinkState(msg.slice(3, -1));
+    else if (msg.startsWith('<D:')) onDeviceMessage(msg.slice(3, -1));
+    else if (msg[0] === '[') { handleFrame(msg); setStatus('Collegato · dati in arrivo', 'ok'); }
+    else if (msg === '<S:CAN2IP_SEARCH>') { setStatus('Ponte collegato · ' + linkShort(), 'wait'); onCan2ip(false); }
+    else if (msg === '<S:CAN2IP_OK>') {
+      onCan2ip(true);
+      if (Date.now() - state.lastFrameAt > 3000) setStatus('CAN2IP collegato · in attesa dati', 'wait');
+    }
     else if (msg.startsWith('<C:') || msg.startsWith('<A:')) resolveBleReply(msg[1], msg.slice(3, -1));
   }
   if (bleBuf.length > 2000) bleBuf = '';
@@ -850,7 +899,8 @@ async function bleConnectGatt() {
   const server = await bleDevice.gatt.connect();
   const svc = await server.getPrimaryService(NUS);
   const ch = await svc.getCharacteristic(NUS_TX);
-  ch.addEventListener('characteristicvaluechanged', (e) => onBleChunk(new TextDecoder().decode(e.target.value)));
+  const dec = new TextDecoder();
+  ch.addEventListener('characteristicvaluechanged', (e) => onBleChunk(dec.decode(e.target.value, { stream: true })));
   await ch.startNotifications();
   try { bleRx = await svc.getCharacteristic(NUS_RX); } catch (e) { bleRx = null; }
 }
@@ -887,6 +937,230 @@ async function onBleDisconnected() {
   setStatus('Ponte non raggiungibile', 'off');
 }
 
+// ======================= DISPOSITIVI BLUETOOTH =======================
+// La ricerca la fa l'ESP32: l'iPhone non può vedere il Bluetooth classico del CAN2IP.
+const link = { state: null, can2ip: null };             // ultimo stato ricevuto dal ponte
+const dev = { list: [], incoming: null, chosen: null, sent: false, scanning: false, timer: null, drawTimer: null, demo: [] };
+
+const LINK_SHORT = { SCAN: 'cerco i dispositivi…', CONNECT: 'mi collego al CAN2IP…', NOTFOUND: 'CAN2IP non trovato',
+  NOREACH: 'il CAN2IP non risponde', PIN: 'PIN rifiutato', NOSPP: 'collegamento rifiutato', IDLE: 'scegli il CAN2IP' };
+function linkShort() { return LINK_SHORT[link.state] || 'cerco il CAN2IP…'; }
+
+const LINK_ERRORS = {
+  NOREACH: 'non risponde. Controlla che il quadro sia acceso e avvicina l\u2019ESP32, poi toccalo di nuovo.',
+  PIN: 'ha rifiutato il PIN. Ho provato quello salvato, 1234 e 0000. Scrivi il PIN giusto e tocca di nuovo il dispositivo.',
+  NOSPP: 'risponde, ma non accetta il collegamento dati. Se è il CAN2IP, metti l\u2019opzione 6.5 su YES e scollega altri telefoni; altrimenti prova un altro dispositivo.',
+};
+
+function onCan2ip(ok) {
+  link.can2ip = ok;
+  updateLinkCard();
+}
+
+function onLinkState(s) {
+  link.state = s;
+  updateLinkCard();
+  if (dev.scanning && s !== 'SCAN' && s !== 'SEARCH') {
+    dev.scanning = false;
+    clearTimeout(dev.timer);
+    drawDevices();
+  }
+  if (!dev.chosen || !dev.sent) return;   // prima della conferma lo stato è ancora quello vecchio
+  if (s === 'OK') {
+    const name = devName(dev.chosen);
+    devMessage(`Collegato a ${name}.`, 'good');
+    dev.chosen = null;
+    drawDevices();
+    toast('CAN2IP collegato');
+    setTimeout(() => { if (!dev.scanning && !dev.chosen) $('dlgDevices').close(); }, 1500);
+  } else if (LINK_ERRORS[s]) {
+    devMessage(`${devName(dev.chosen)} ${LINK_ERRORS[s]}`, 'err');
+    $('devPinRow').classList.toggle('hidden', s !== 'PIN');
+    dev.chosen = null;
+    drawDevices();
+  }
+}
+
+function updateLinkCard() {
+  const show = (transport === 'ble' || transport === 'wifi') && link.can2ip === false;
+  $('linkCard').classList.toggle('hidden', !show);
+  if (!show) return;
+  const missing = link.state && !['SEARCH', 'SCAN', 'CONNECT'].includes(link.state);
+  $('linkTitle').textContent = missing ? linkShort().replace(/^./, (c) => c.toUpperCase()) : 'Collegamento al CAN2IP in corso';
+  $('linkText').textContent = 'Se non si collega da solo, guarda quali dispositivi vede l\u2019ESP32 e tocca il CAN2IP.';
+}
+
+function devName(d) { return d.name || 'Senza nome'; }
+function devLikely(d) { return /can.?2.?ip|obd|stage/i.test(d.name); }
+function devType(cod) {
+  return { 1: 'Computer', 2: 'Telefono', 4: 'Audio', 5: 'Tastiera o mouse', 6: 'Stampante o fotocamera', 7: 'Orologio' }[(cod >> 8) & 0x1f] || '';
+}
+// Prima i probabili CAN2IP, poi gli altri; in fondo telefoni, computer e audio
+function devRank(d) { return devLikely(d) ? 0 : devType(d.cod) ? 2 : 1; }
+
+function devMessage(text, cls, busy) {
+  const el = $('devMsg');
+  el.className = cls || '';
+  el.textContent = text;
+  if (busy) { const s = document.createElement('span'); s.className = 'spin'; el.prepend(s); }
+}
+
+function drawDevices() {
+  const box = $('devList');
+  box.textContent = '';
+  const list = [...dev.list].sort((a, b) => devRank(a) - devRank(b) || b.rssi - a.rssi);
+  for (const d of list) {
+    const b = document.createElement('button');
+    const busy = dev.chosen && dev.chosen.mac === d.mac;
+    b.type = 'button';
+    b.className = 'dev' + (devLikely(d) ? ' likely' : '') + (busy ? ' busy' : '');
+    b.disabled = !!dev.chosen && !busy;
+    const txt = document.createElement('span'), nm = document.createElement('div'), sub = document.createElement('div');
+    txt.className = 'txt'; nm.className = 'nm'; sub.className = 'sub';
+    nm.textContent = devName(d);
+    sub.textContent = [busy ? 'Collegamento…' : devLikely(d) ? 'Probabile CAN2IP' : devType(d.cod), d.mac].filter(Boolean).join(' · ');
+    txt.append(nm, sub);
+    const sig = document.createElement('span');
+    sig.className = 'sig';
+    [-88, -76, -64, -50].forEach((min, i) => {
+      const bar = document.createElement('i');
+      bar.style.height = (4 + i * 4) + 'px';
+      if (d.rssi >= min) bar.className = 'on';
+      sig.append(bar);
+    });
+    b.append(txt, sig);
+    b.onclick = () => chooseDevice(d);
+    box.append(b);
+  }
+  $('btnScan').disabled = dev.scanning || !!dev.chosen;
+  if (dev.scanning) devMessage('Cerco i dispositivi vicini all\u2019ESP32. Ci vogliono fino a 30 secondi, ma puoi già toccare il CAN2IP appena compare.', '', true);
+  else if (!dev.chosen && !$('devMsg').className) {
+    devMessage(list.length ? 'Tocca il CAN2IP per collegarti.' : 'Nessun dispositivo trovato.');
+  }
+}
+
+// Messaggi dal ponte: "0" = elenco da capo, altrimenti MAC;segnale;classe;nome
+function onDeviceMessage(body) {
+  if (body === '0') dev.incoming = [];
+  else {
+    const p = body.split(';');
+    if (p.length < 4 || !dev.incoming) return;
+    dev.incoming.push({ mac: p[0], rssi: +p[1], cod: +p[2], name: p.slice(3).join(';').trim() });
+  }
+  clearTimeout(dev.drawTimer);
+  dev.drawTimer = setTimeout(() => { dev.list = dev.incoming; drawDevices(); }, 200);
+}
+
+async function openDevices() {
+  $('dlgSettings').close();
+  $('devPinRow').classList.add('hidden');
+  $('devPin').value = (bridge && bridge.cpin) || '';
+  $('dlgDevices').showModal();
+  await scanDevices();
+}
+
+async function scanDevices() {
+  dev.list = []; dev.chosen = null;
+  devMessage('Avvio la ricerca…', '', true);
+  $('btnScan').disabled = true;
+  $('devList').textContent = '';
+  if (transport === 'demo') return demoScan();
+  try {
+    if (!bridgeAvailable()) throw new Error('il ponte ESP32 non è collegato');
+    if (!bridge || !bridge.scan) bridge = await fetchBridgeConfig();
+    if (!bridge.scan) {
+      devMessage(`L\u2019ESP32 ha ancora la versione ${bridge.fw || 'vecchia'}, che non sa cercare i dispositivi. Aggiornalo alla 1.3 da Impostazioni → Aggiorna firmware.`, 'err');
+      return;
+    }
+    if (transport === 'wifi') {
+      const r = await fetch('/scan', { method: 'POST' });
+      if (!r.ok) throw new Error('errore ' + r.status);
+    } else await bleRequest('B', 'A');
+    link.state = 'SCAN';
+    dev.scanning = true;
+    if (transport === 'wifi') pollWifiScan();
+    clearTimeout(dev.timer);
+    dev.timer = setTimeout(() => { dev.scanning = false; drawDevices(); }, 100000);
+    drawDevices();
+  } catch (e) {
+    dev.scanning = false;
+    $('btnScan').disabled = false;
+    devMessage('Ricerca non riuscita: ' + (e.message || e), 'err');
+  }
+}
+
+async function pollWifiScan() {
+  while (transport === 'wifi' && $('dlgDevices').open && !dev.chosen) {
+    const last = !dev.scanning;
+    try {
+      const j = await (await fetch('/scan', { cache: 'no-store' })).json();
+      dev.list = j.list;
+      drawDevices();
+    } catch (e) {}
+    if (last) return;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
+async function chooseDevice(d) {
+  if (dev.chosen) return;
+  clearTimeout(dev.timer);
+  dev.scanning = false;
+  dev.chosen = d;
+  dev.sent = false;
+  link.state = 'CONNECT';
+  devMessage(`Mi collego a ${devName(d)}. Può volerci mezzo minuto.`, '', true);
+  drawDevices();
+  if (transport === 'demo') return demoConnect();
+  const v = { cmac: d.mac, connect: 1 };
+  if (d.name && d.name.length <= 40 && !BAD_CHARS.test(d.name)) v.cname = d.name;
+  if (!$('devPinRow').classList.contains('hidden')) v.cpin = $('devPin').value.trim();
+  try {
+    await sendBridgeConfig(v);
+    dev.sent = true;
+    if (bridge) Object.assign(bridge, v);
+    dev.timer = setTimeout(() => {
+      if (dev.chosen !== d) return;
+      dev.chosen = null;
+      devMessage('Il collegamento non è riuscito in tempo. Riprova.', 'err');
+      drawDevices();
+    }, 75000);
+  } catch (e) {
+    dev.chosen = null;
+    devMessage('Comando non riuscito: ' + (e.message || e), 'err');
+    drawDevices();
+  }
+}
+
+// Demo: dispositivi finti, per vedere come funziona la scheda
+function demoScan() {
+  const all = [['C4:4F:33:0A:1B:2C', -52, 0x1f00, 'CAN2IP (demo)'], ['3C:2E:FF:10:20:30', -61, 0x5a020c, 'Telefono (demo)'],
+    ['00:1D:A5:68:98:8B', -79, 0x1f00, ''], ['88:C6:26:44:55:66', -84, 0x240404, 'Autoradio (demo)']];
+  dev.scanning = true;
+  drawDevices();
+  dev.demo.forEach(clearTimeout);
+  dev.demo = all.map((a, i) => setTimeout(() => {
+    if (!dev.scanning) return;
+    dev.list.push({ mac: a[0], rssi: a[1], cod: a[2], name: a[3] });
+    if (i === all.length - 1) dev.scanning = false;
+    drawDevices();
+  }, 700 * (i + 1)));
+}
+function demoConnect() {
+  dev.demo.forEach(clearTimeout);
+  dev.sent = true;
+  dev.demo = [setTimeout(() => { if (dev.chosen) onLinkState(devLikely(dev.chosen) ? 'OK' : 'NOSPP'); }, 1500)];
+}
+
+function resetDevices() {
+  clearTimeout(dev.timer);
+  dev.demo.forEach(clearTimeout);
+  Object.assign(dev, { list: [], incoming: null, chosen: null, scanning: false });
+  Object.assign(link, { state: null, can2ip: null });
+  $('dlgDevices').close();
+  updateLinkCard();
+}
+
 // ======================= TRASPORTO: WI-FI =======================
 let wifiTimer = null, wifiSeq = -1;
 
@@ -901,7 +1175,9 @@ function startWifi() {
     try {
       const r = await fetch('/data', { cache: 'no-store' });
       const j = await r.json();
-      if (!j.can2ip) setStatus('Wi-Fi · cerco il CAN2IP…', 'wait');
+      if (j.link) onLinkState(j.link);
+      onCan2ip(j.can2ip);
+      if (!j.can2ip) setStatus('Wi-Fi · ' + linkShort(), 'wait');
       else if (j.age > 3000) setStatus('Wi-Fi · in attesa dati', 'wait');
       else setStatus('Wi-Fi · dati in arrivo', 'ok');
       if (j.frame && j.seq !== wifiSeq) { wifiSeq = j.seq; handleFrame(j.frame); }
@@ -952,6 +1228,8 @@ function stopAll() {
   clearInterval(wifiTimer); clearInterval(demoTimer);
   transport = null;
   state.values = {}; state.raw = {}; state.phase = null; state.dpfActive = false;
+  resetDevices();
+  bridge = null;
   releaseAwake();
   cool = newCool(); showCool(false);
   state.alarmKeys = {};
@@ -1044,8 +1322,8 @@ function setSeg(id, v) {
   for (const b of $(id).querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === String(v));
   if (id === 'segDmode') {
     $('dmodeHint').textContent = String(v) === '1'
-      ? 'Sul CAN2IP imposta l\u2019opzione 6.5 su YES. Il ponte chiede i valori uno alla volta (lista PID Stage1): più lento, ma puoi usare valori che il flusso non ha.'
-      : 'Sul CAN2IP lascia l\u2019opzione 6.5 su NO. Il CAN2IP invia da solo i dati due volte al secondo. Consigliato.';
+      ? 'Sul CAN2IP imposta l\u2019opzione 6.5 su YES. È il modo indicato da Stage1 per le app esterne. Il ponte chiede i valori uno alla volta (lista PID Stage1): più lento, ma puoi usare valori che il flusso non ha.'
+      : 'Sul CAN2IP lascia l\u2019opzione 6.5 su NO. Il CAN2IP invia da solo i dati due volte al secondo. Se non arriva nulla, il ponte prova da solo la richiesta PID.';
     $('fieldPdelay').classList.toggle('hidden', String(v) !== '1');
   } else {
     $('omodeHint').textContent = String(v) === '1'
@@ -1166,7 +1444,7 @@ async function saveSettings() {
       if (!restart) toast('Impostazioni salvate');
       else if (goingWifi) toast('Salvato. Il ponte passa al Wi-Fi: collegati alla rete Giulia-Live e apri http://192.168.4.1');
       else if (goingBle) toast('Salvato. Il ponte passa al Bluetooth: riapri la pagina con Bluefy');
-      else toast('Salvato. Il ponte si riavvia e si ricollega al CAN2IP');
+      else toast('Salvato. Il ponte si riavvia');
     } catch (e) {
       toast('Non salvato: ' + (e.message || e));
     } finally {
@@ -1272,6 +1550,9 @@ function init() {
   $('btnRaw').addEventListener('click', openRaw);
   $('btnCloseRaw').addEventListener('click', () => $('dlgRaw').close());
   $('btnSettings').addEventListener('click', openSettings);
+  for (const id of ['btnDevices', 'btnLinkScan', 'btnSetScan']) $(id).addEventListener('click', openDevices);
+  $('btnScan').addEventListener('click', scanDevices);
+  $('btnCloseDevices').addEventListener('click', () => $('dlgDevices').close());
   $('btnSaveSettings').addEventListener('click', saveSettings);
   $('btnCloseSettings').addEventListener('click', () => $('dlgSettings').close());
   for (const id of ['segDmode', 'segOmode'])
