@@ -45,6 +45,8 @@
   .warm.warming { background: #4A3208; color: #FFE7BF; }
   .warm.ready { background: #0F4A2A; color: #D6FBE4; }
   .warm.flash { animation: flash 1s ease 3; }
+  #cool .advice { min-height: 2.8em; }
+  #tile_TT { grid-column: 1 / -1; }
   @keyframes flash { 50% { filter: brightness(1.6); } }
   .warm .tag { font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; opacity: .85; }
   .warm .title { font-size: 26px; }
@@ -96,6 +98,31 @@
   .actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
   .actions button { padding: 0 6px; font-size: 14px; }
   .actions button.rec { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+  .actions.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+  /* Dispositivi Bluetooth */
+  .linkCard { display: flex; flex-direction: column; gap: 10px; }
+  .linkCard p { margin: 0; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  .linkCard b { font-size: 16px; }
+  .devList { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
+  .dev { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px; padding: 10px 14px; text-align: left;
+    background: var(--bg); }
+  .dev.likely { border-color: var(--ok); }
+  .dev.busy { border-color: var(--warn); }
+  .dev[disabled] { opacity: .55; }
+  .dev .txt { flex: 1; min-width: 0; }
+  .dev .nm { font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dev .sub { font-size: 12px; font-weight: 400; color: var(--muted); margin-top: 2px; }
+  .dev.likely .sub { color: var(--ok); }
+  .sig { display: flex; align-items: flex-end; gap: 2px; height: 16px; flex-shrink: 0; }
+  .sig i { width: 4px; border-radius: 1px; background: var(--line); }
+  .sig i.on { background: var(--text); }
+  .spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--text);
+    display: inline-block; vertical-align: -2px; margin-right: 8px; animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #devMsg { font-size: 14px; line-height: 1.45; margin: 0; }
+  #devMsg.err { color: var(--warn); } #devMsg.good { color: var(--ok); }
 
   /* Pannelli */
   dialog { background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 20px;
@@ -158,6 +185,13 @@
 
     <div class="alarmBox hidden" id="alarmBox"></div>
 
+    <!-- Visibile finché l'ESP32 non è collegato al CAN2IP -->
+    <section class="card linkCard hidden" id="linkCard">
+      <b id="linkTitle"></b>
+      <p id="linkText"></p>
+      <button class="primary" id="btnLinkScan">Cerca dispositivi Bluetooth</button>
+    </section>
+
     <section class="warm cold" id="warm">
       <div class="tag" id="warmTag">Fase 1 · Motore freddo</div>
       <div class="title num" id="warmTitle">Guida dolce</div>
@@ -171,6 +205,17 @@
           <div class="barrow"><span>Olio cambio</span><span id="warmGear">–</span></div>
           <div class="bar"><div id="barGear"></div></div>
         </div>
+      </div>
+    </section>
+
+    <!-- Prende il posto del riquadro sopra quando l'auto è ferma a motore acceso -->
+    <section class="warm warming hidden" id="cool">
+      <div class="tag" id="coolTag">Turbo</div>
+      <div class="title num" id="coolTitle"></div>
+      <div class="advice" id="coolAdvice"></div>
+      <div>
+        <div class="barrow"><span id="coolLabel"></span><span id="coolVal"></span></div>
+        <div class="bar"><div id="barCool"></div></div>
       </div>
     </section>
 
@@ -194,9 +239,10 @@
 
     <section class="grid" id="tiles"></section>
 
-    <section class="actions">
+    <section class="actions four">
       <button id="btnRec">● Registra</button>
       <button id="btnRaw">Dati</button>
+      <button id="btnDevices">Dispositivi</button>
       <button id="btnSettings">Impostazioni</button>
     </section>
   </main>
@@ -209,6 +255,7 @@
 
   <div id="bridgeSettings">
     <h3>CAN2IP</h3>
+    <div class="row" style="margin:8px 0"><button type="button" id="btnSetScan">Cerca dispositivi Bluetooth</button></div>
     <div class="field"><span>Nome Bluetooth</span><input type="text" id="setCname" maxlength="40" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
     <div class="field"><span>MAC <small class="label">(facoltativo)</small></span><input type="text" id="setCmac" maxlength="17" placeholder="AA:BB:CC:DD:EE:FF" autocapitalize="characters" autocorrect="off" spellcheck="false"></div>
     <div class="field"><span>PIN <small class="label">(vuoto = nessuno)</small></span><input type="text" id="setCpin" maxlength="16" inputmode="numeric" autocorrect="off"></div>
@@ -234,6 +281,7 @@
   <div class="field"><span>Olio motore "pronto" (°C)</span><input type="number" id="setOilReady" min="50" max="120"></div>
   <div class="field"><span>Olio cambio "pronto" (°C)</span><input type="number" id="setGearReady" min="30" max="110"></div>
   <div class="field"><span>Sotto questa temperatura olio = freddo (°C)</span><input type="number" id="setOilCold" min="20" max="100"></div>
+  <div class="field"><span>Turbo: si può spegnere sotto (°C)</span><input type="number" id="setTurboOff" min="150" max="500" step="10"></div>
   <div class="field"><span>Suono negli avvisi</span><input type="checkbox" id="setSound"></div>
 
   <h3>Allarmi</h3>
@@ -258,6 +306,16 @@
   <div class="row" style="margin-top:10px"><button id="btnOpenUpdate">Aggiorna firmware</button></div>
 
   <div class="row"><button id="btnTestSound">Prova suoni</button><button id="btnCloseSettings">Annulla</button><button class="primary" id="btnSaveSettings">Salva</button></div>
+</dialog>
+
+<!-- Dispositivi Bluetooth visti dall'ESP32 -->
+<dialog id="dlgDevices">
+  <h2>Dispositivi Bluetooth</h2>
+  <p id="devMsg"></p>
+  <div class="field hidden" id="devPinRow"><span>PIN del CAN2IP</span><input type="text" id="devPin" maxlength="16" inputmode="numeric" autocorrect="off"></div>
+  <div class="devList" id="devList"></div>
+  <p class="label hint" id="devHelp">Il CAN2IP non c'è? Accendi il quadro, metti l'opzione <b>6.5 su YES</b> e scollega altri telefoni o app dal CAN2IP. Poi cerca di nuovo.</p>
+  <div class="row"><button id="btnCloseDevices">Chiudi</button><button class="primary" id="btnScan">Cerca di nuovo</button></div>
 </dialog>
 
 <!-- Aggiornamento firmware -->
@@ -329,7 +387,7 @@ const FIELDS = {
   OK:  { label: 'OK (?)',          text: true, guess: true },
 };
 // Riquadri mostrati nella griglia, in ordine
-const TILES = ['ET', 'GT', 'TB', 'DC', 'BV', 'RP', 'SP', 'TQ'];
+const TILES = ['ET', 'GT', 'TB', 'DC', 'BV', 'RP', 'SP', 'TQ', 'TT'];
 // Intervalli ottimali indicativi (Giulia 2.2 diesel, motore caldo). Modificabili in Impostazioni.
 // temp: true = sotto il minimo è "ancora freddo" (blu), non un'anomalia
 const DEFAULT_RANGES = {
@@ -382,7 +440,7 @@ let wakeLock = null;
 
 const DEFAULTS = { oilReady: 90, gearReady: 60, oilCold: 60, sound: true,
   ranges: null,
-  oilHot: 130, waterHot: 108, gearHot: 125, oilPressLow: 0.5, battLow: 11.8, coldRpm: 3000, awake: true };
+  oilHot: 130, waterHot: 108, gearHot: 125, oilPressLow: 0.5, battLow: 11.8, coldRpm: 3000, awake: true, turboOff: 300 };
 let settings = { ...DEFAULTS };
 try { Object.assign(settings, JSON.parse(localStorage.getItem('giuliaSettings') || '{}')); } catch (e) {}
 
@@ -445,6 +503,7 @@ function render() {
   updateWarmup();
   checkAlarms();
   updateDpf();
+  updateCooldown();
   // Olio
   const ot = v.OT;
   $('oilTemp').textContent = ot == null ? '–' : Math.round(ot) + '°';
@@ -530,6 +589,94 @@ function updateDpf() {
   if (!active && state.dpfActive) { toast('Rigenerazione DPF finita'); sound('info'); }
   state.dpfActive = active;
 }
+
+// ======================= RAFFREDDAMENTO TURBO =======================
+// Ad auto ferma e motore acceso dice se aspettare al minimo o se si può spegnere.
+// Con la temperatura del turbo (TT) usa quella. Se manca o non è credibile, usa una
+// STIMA: "heat" (0..1) sale con pressione turbo e giri e scende quando il motore è scarico.
+const COOL = { heatOk: 0.25, tauUp: 40, tauDown: 60, maxIdle: 180, stopDelay: 3 };
+const newCool = () => ({ at: 0, heat: 0, ttBad: false, stopped: 0, peak: null, wait: null, told: false });
+let cool = newCool();
+
+function updateCooldown() {
+  const v = state.values, now = Date.now(), rpm = v.RP;
+  if (rpm == null) return;
+  const gap = (now - cool.at) / 1000;
+  // App appena aperta o dati interrotti a motore caldo: non so com'è andata la guida, resto prudente
+  if (gap > 30 && v.OT != null && v.OT >= settings.oilCold) cool.heat = Math.max(cool.heat, 0.5);
+  const dt = Math.min(2, gap);
+  cool.at = now;
+
+  const running = rpm > 400;
+  if (running) {
+    const boost = v.TB == null ? 0 : v.TB / 1.5;
+    const load = Math.max(0, Math.min(1, Math.max(boost, (rpm - 1800) / 2200)));
+    cool.heat += (load - cool.heat) * (1 - Math.exp(-dt / (load > cool.heat ? COOL.tauUp : COOL.tauDown)));
+  }
+
+  // La scala di TT è da confermare: a motore caldo il turbo non può essere quasi freddo
+  const tt = v.TT;
+  if (tt != null && (tt > 1100 || (running && v.OT >= 70 && tt < 70))) cool.ttBad = true;
+  const useTemp = tt != null && !cool.ttBad;
+
+  const still = running && rpm < 1500 && (v.SP != null ? v.SP < 3 : rpm < 1000);
+  if (!still) {
+    Object.assign(cool, { stopped: 0, peak: null, wait: null, told: false });
+    return showCool(false);
+  }
+  cool.stopped += dt;
+  if (cool.stopped < COOL.stopDelay) return;
+
+  const level = useTemp ? tt : cool.heat;
+  const limit = useTemp ? settings.turboOff : COOL.heatOk;
+  if (cool.peak == null || level > cool.peak) cool.peak = level;
+  const timeUp = cool.stopped >= COOL.maxIdle;
+  const before = cool.wait;
+  // Dopo il via libera serve un aumento netto per tornare ad "aspetta"
+  cool.wait = !timeUp && level > (before === false ? limit * 1.15 : limit);
+
+  // Suoni solo a cambio in P o N (o se il modo cambio non arriva), non ai semafori
+  const parked = !/^[DMSR]/i.test(v.GM ?? '');
+  if (parked && cool.wait && !cool.told) {
+    cool.told = true;
+    toast('Turbo caldo: aspetta a spegnere');
+    sound('info');
+  }
+  if (parked && before && !cool.wait) {
+    toast('Turbo raffreddato: puoi spegnere');
+    sound('ok');
+  }
+  if (!cool.wait && state.phase === 'cold') return showCool(false);
+
+  const mins = `${Math.floor(cool.stopped / 60)}:${String(Math.floor(cool.stopped % 60)).padStart(2, '0')}`;
+  $('cool').className = 'warm ' + (cool.wait ? 'warming' : 'ready');
+  $('coolTag').textContent = `Turbo · ${useTemp ? 'misurato' : 'stima'} · fermo da ${mins}`;
+  $('coolTitle').textContent = cool.wait ? 'Aspetta a spegnere' : 'Puoi spegnere';
+  let advice;
+  if (cool.wait) advice = 'Lascia il motore al minimo, senza accelerare.';
+  else if (timeUp && level > limit) advice = 'Tre minuti al minimo bastano, anche se il valore è ancora sopra la soglia.';
+  else advice = useTemp ? 'Il turbo è sotto la soglia.' : 'Secondo la stima il turbo si è raffreddato.';
+  if (state.dpfActive) advice += ' Rigenerazione DPF in corso: se puoi, aspetta che finisca.';
+  $('coolAdvice').textContent = advice;
+  if (useTemp) {
+    $('coolLabel').textContent = 'Temp. turbo';
+    $('coolVal').textContent = `${Math.round(tt)}° / ${settings.turboOff}°`;
+  } else {
+    const left = Math.ceil(COOL.tauDown * Math.log(cool.heat / COOL.heatOk) / 5) * 5;
+    $('coolLabel').textContent = 'Stima in base alla guida';
+    $('coolVal').textContent = cool.wait ? `ancora circa ${Math.max(5, left)} s` : 'fatto';
+  }
+  const done = cool.peak > limit ? (cool.peak - level) / (cool.peak - limit) : 1;
+  $('barCool').style.width = (cool.wait ? Math.max(0, Math.min(1, done)) * 100 : 100) + '%';
+  showCool(true);
+}
+
+function showCool(on) {
+  $('cool').classList.toggle('hidden', !on);
+  $('warm').classList.toggle('hidden', on);
+}
+// Se i dati si fermano (motore spento, ponte scollegato) il consiglio non vale più
+setInterval(() => { if (cool.at && Date.now() - cool.at > 5000) showCool(false); }, 1000);
 
 function showDash() {
   $('connectPanel').classList.add('hidden');
@@ -703,9 +850,14 @@ function onBleChunk(text) {
     if (!m) break;
     const msg = m[0];
     bleBuf = bleBuf.slice(m.index + msg.length);
-    if (msg[0] === '[') { handleFrame(msg); setStatus('Collegato · dati in arrivo', 'ok'); }
-    else if (msg === '<S:CAN2IP_SEARCH>') setStatus('Ponte collegato · cerco il CAN2IP…', 'wait');
-    else if (msg === '<S:CAN2IP_OK>' && Date.now() - state.lastFrameAt > 3000) setStatus('CAN2IP collegato · in attesa dati', 'wait');
+    if (msg.startsWith('<L:')) onLinkState(msg.slice(3, -1));
+    else if (msg.startsWith('<D:')) onDeviceMessage(msg.slice(3, -1));
+    else if (msg[0] === '[') { handleFrame(msg); setStatus('Collegato · dati in arrivo', 'ok'); }
+    else if (msg === '<S:CAN2IP_SEARCH>') { setStatus('Ponte collegato · ' + linkShort(), 'wait'); onCan2ip(false); }
+    else if (msg === '<S:CAN2IP_OK>') {
+      onCan2ip(true);
+      if (Date.now() - state.lastFrameAt > 3000) setStatus('CAN2IP collegato · in attesa dati', 'wait');
+    }
     else if (msg.startsWith('<C:') || msg.startsWith('<A:')) resolveBleReply(msg[1], msg.slice(3, -1));
   }
   if (bleBuf.length > 2000) bleBuf = '';
@@ -747,7 +899,8 @@ async function bleConnectGatt() {
   const server = await bleDevice.gatt.connect();
   const svc = await server.getPrimaryService(NUS);
   const ch = await svc.getCharacteristic(NUS_TX);
-  ch.addEventListener('characteristicvaluechanged', (e) => onBleChunk(new TextDecoder().decode(e.target.value)));
+  const dec = new TextDecoder();
+  ch.addEventListener('characteristicvaluechanged', (e) => onBleChunk(dec.decode(e.target.value, { stream: true })));
   await ch.startNotifications();
   try { bleRx = await svc.getCharacteristic(NUS_RX); } catch (e) { bleRx = null; }
 }
@@ -784,6 +937,235 @@ async function onBleDisconnected() {
   setStatus('Ponte non raggiungibile', 'off');
 }
 
+// ======================= DISPOSITIVI BLUETOOTH =======================
+// La ricerca la fa l'ESP32: l'iPhone non può vedere il Bluetooth classico del CAN2IP.
+const link = { state: null, can2ip: null };             // ultimo stato ricevuto dal ponte
+const dev = { list: [], incoming: null, chosen: null, sent: false, scanning: false, timer: null, drawTimer: null, demo: [] };
+
+const LINK_SHORT = { SCAN: 'cerco i dispositivi…', CONNECT: 'mi collego al CAN2IP…', NOTFOUND: 'CAN2IP non trovato',
+  NOREACH: 'il CAN2IP non risponde', PIN: 'PIN rifiutato', NOSPP: 'collegamento rifiutato', IDLE: 'scegli il CAN2IP' };
+function linkShort() { return LINK_SHORT[link.state] || 'cerco il CAN2IP…'; }
+
+const LINK_ERRORS = {
+  NOREACH: 'non risponde. Controlla che il quadro sia acceso e avvicina l\u2019ESP32, poi toccalo di nuovo.',
+  PIN: 'ha rifiutato il PIN. Ho provato quello salvato, 1234 e 0000. Scrivi il PIN giusto e tocca di nuovo il dispositivo.',
+  NOSPP: 'risponde, ma non accetta il collegamento dati. Se è il CAN2IP, metti l\u2019opzione 6.5 su YES e scollega altri telefoni; altrimenti prova un altro dispositivo.',
+};
+
+function onCan2ip(ok) {
+  link.can2ip = ok;
+  updateLinkCard();
+}
+
+function onLinkState(s) {
+  link.state = s;
+  updateLinkCard();
+  if (dev.scanning && s !== 'SCAN' && s !== 'SEARCH') {
+    dev.scanning = false;
+    clearTimeout(dev.timer);
+    drawDevices();
+  }
+  if (!dev.chosen || !dev.sent) return;   // prima della conferma lo stato è ancora quello vecchio
+  if (s === 'OK') {
+    const name = devName(dev.chosen);
+    devMessage(`Collegato a ${name}.`, 'good');
+    dev.chosen = null;
+    drawDevices();
+    toast('CAN2IP collegato');
+    setTimeout(() => { if (!dev.scanning && !dev.chosen) $('dlgDevices').close(); }, 1500);
+  } else if (LINK_ERRORS[s]) {
+    devMessage(`${devName(dev.chosen)} ${LINK_ERRORS[s]}`, 'err');
+    $('devPinRow').classList.toggle('hidden', s !== 'PIN');
+    dev.chosen = null;
+    drawDevices();
+  }
+}
+
+function updateLinkCard() {
+  const show = (transport === 'ble' || transport === 'wifi') && link.can2ip === false;
+  $('linkCard').classList.toggle('hidden', !show);
+  if (!show) return;
+  const missing = link.state && !['SEARCH', 'SCAN', 'CONNECT'].includes(link.state);
+  $('linkTitle').textContent = missing ? linkShort().replace(/^./, (c) => c.toUpperCase()) : 'Collegamento al CAN2IP in corso';
+  $('linkText').textContent = 'Se non si collega da solo, guarda quali dispositivi vede l\u2019ESP32 e tocca il CAN2IP.';
+}
+
+function devName(d) { return d.name || 'Senza nome'; }
+function devLikely(d) { return /can.?2.?ip|obd|stage/i.test(d.name); }
+function devType(cod) {
+  return { 1: 'Computer', 2: 'Telefono', 4: 'Audio', 5: 'Tastiera o mouse', 6: 'Stampante o fotocamera', 7: 'Orologio' }[(cod >> 8) & 0x1f] || '';
+}
+// Prima i probabili CAN2IP, poi gli altri; in fondo telefoni, computer e audio
+function devRank(d) { return devLikely(d) ? 0 : devType(d.cod) ? 2 : 1; }
+
+function devMessage(text, cls, busy) {
+  const el = $('devMsg');
+  el.className = cls || '';
+  el.textContent = text;
+  if (busy) { const s = document.createElement('span'); s.className = 'spin'; el.prepend(s); }
+}
+
+function drawDevices() {
+  const box = $('devList');
+  box.textContent = '';
+  const list = [...dev.list].sort((a, b) => devRank(a) - devRank(b) || b.rssi - a.rssi);
+  for (const d of list) {
+    const b = document.createElement('button');
+    const busy = dev.chosen && dev.chosen.mac === d.mac;
+    b.type = 'button';
+    b.className = 'dev' + (devLikely(d) ? ' likely' : '') + (busy ? ' busy' : '');
+    b.disabled = !!dev.chosen && !busy;
+    const txt = document.createElement('span'), nm = document.createElement('div'), sub = document.createElement('div');
+    txt.className = 'txt'; nm.className = 'nm'; sub.className = 'sub';
+    nm.textContent = devName(d);
+    sub.textContent = [busy ? 'Collegamento…' : devLikely(d) ? 'Probabile CAN2IP' : devType(d.cod), d.mac].filter(Boolean).join(' · ');
+    txt.append(nm, sub);
+    const sig = document.createElement('span');
+    sig.className = 'sig';
+    [-88, -76, -64, -50].forEach((min, i) => {
+      const bar = document.createElement('i');
+      bar.style.height = (4 + i * 4) + 'px';
+      if (d.rssi >= min) bar.className = 'on';
+      sig.append(bar);
+    });
+    b.append(txt, sig);
+    b.onclick = () => chooseDevice(d);
+    box.append(b);
+  }
+  $('btnScan').disabled = dev.scanning || !!dev.chosen;
+  if (dev.scanning) devMessage('Cerco i dispositivi vicini all\u2019ESP32. Ci vogliono fino a 30 secondi, ma puoi già toccare il CAN2IP appena compare.', '', true);
+  else if (!dev.chosen && !$('devMsg').className) {
+    devMessage(list.length ? 'Tocca il CAN2IP per collegarti.' : 'Nessun dispositivo trovato.');
+  }
+}
+
+// Messaggi dal ponte: "0" = elenco da capo, altrimenti MAC;segnale;classe;nome
+function onDeviceMessage(body) {
+  if (body === '0') dev.incoming = [];
+  else {
+    const p = body.split(';');
+    if (p.length < 4 || !dev.incoming) return;
+    dev.incoming.push({ mac: p[0], rssi: +p[1], cod: +p[2], name: p.slice(3).join(';').trim() });
+  }
+  clearTimeout(dev.drawTimer);
+  dev.drawTimer = setTimeout(() => { dev.list = dev.incoming; drawDevices(); }, 200);
+}
+
+async function openDevices() {
+  $('dlgSettings').close();
+  $('devPinRow').classList.add('hidden');
+  $('devPin').value = (bridge && bridge.cpin) || '';
+  $('dlgDevices').showModal();
+  await scanDevices();
+}
+
+async function scanDevices() {
+  dev.list = []; dev.chosen = null;
+  devMessage('Avvio la ricerca…', '', true);
+  $('btnScan').disabled = true;
+  $('devList').textContent = '';
+  if (transport === 'demo') return demoScan();
+  try {
+    if (!bridgeAvailable()) throw new Error('il ponte ESP32 non è collegato');
+    if (!bridge || !bridge.scan) bridge = await fetchBridgeConfig();
+    if (bridge.ota) {
+      devMessage('Il ponte è in Wi-Fi solo per l\u2019aggiornamento, quindi la ricerca è spenta. Dopo l\u2019aggiornamento torna in Bluetooth.', 'err');
+      $('btnScan').disabled = false;
+      return;
+    }
+    if (!bridge.scan) {
+      devMessage(`L\u2019ESP32 ha ancora la versione ${bridge.fw || 'vecchia'}, che non sa cercare i dispositivi. Aggiornalo alla 1.3 da Impostazioni → Aggiorna firmware.`, 'err');
+      return;
+    }
+    if (transport === 'wifi') {
+      const r = await fetch('/scan', { method: 'POST' });
+      if (!r.ok) throw new Error('errore ' + r.status);
+    } else await bleRequest('B', 'A');
+    link.state = 'SCAN';
+    dev.scanning = true;
+    if (transport === 'wifi') pollWifiScan();
+    clearTimeout(dev.timer);
+    dev.timer = setTimeout(() => { dev.scanning = false; drawDevices(); }, 100000);
+    drawDevices();
+  } catch (e) {
+    dev.scanning = false;
+    $('btnScan').disabled = false;
+    devMessage('Ricerca non riuscita: ' + (e.message || e), 'err');
+  }
+}
+
+async function pollWifiScan() {
+  while (transport === 'wifi' && $('dlgDevices').open && !dev.chosen) {
+    const last = !dev.scanning;
+    try {
+      const j = await (await fetch('/scan', { cache: 'no-store' })).json();
+      dev.list = j.list;
+      drawDevices();
+    } catch (e) {}
+    if (last) return;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
+async function chooseDevice(d) {
+  if (dev.chosen) return;
+  clearTimeout(dev.timer);
+  dev.scanning = false;
+  dev.chosen = d;
+  dev.sent = false;
+  link.state = 'CONNECT';
+  devMessage(`Mi collego a ${devName(d)}. Può volerci mezzo minuto.`, '', true);
+  drawDevices();
+  if (transport === 'demo') return demoConnect();
+  const v = { cmac: d.mac, connect: 1 };
+  if (d.name && d.name.length <= 40 && !BAD_CHARS.test(d.name)) v.cname = d.name;
+  if (!$('devPinRow').classList.contains('hidden')) v.cpin = $('devPin').value.trim();
+  try {
+    await sendBridgeConfig(v);
+    dev.sent = true;
+    if (bridge) Object.assign(bridge, v);
+    dev.timer = setTimeout(() => {
+      if (dev.chosen !== d) return;
+      dev.chosen = null;
+      devMessage('Il collegamento non è riuscito in tempo. Riprova.', 'err');
+      drawDevices();
+    }, 75000);
+  } catch (e) {
+    dev.chosen = null;
+    devMessage('Comando non riuscito: ' + (e.message || e), 'err');
+    drawDevices();
+  }
+}
+
+// Demo: dispositivi finti, per vedere come funziona la scheda
+function demoScan() {
+  const all = [['C4:4F:33:0A:1B:2C', -52, 0x1f00, 'CAN2IP (demo)'], ['3C:2E:FF:10:20:30', -61, 0x5a020c, 'Telefono (demo)'],
+    ['00:1D:A5:68:98:8B', -79, 0x1f00, ''], ['88:C6:26:44:55:66', -84, 0x240404, 'Autoradio (demo)']];
+  dev.scanning = true;
+  drawDevices();
+  dev.demo.forEach(clearTimeout);
+  dev.demo = all.map((a, i) => setTimeout(() => {
+    if (!dev.scanning) return;
+    dev.list.push({ mac: a[0], rssi: a[1], cod: a[2], name: a[3] });
+    if (i === all.length - 1) dev.scanning = false;
+    drawDevices();
+  }, 700 * (i + 1)));
+}
+function demoConnect() {
+  dev.demo.forEach(clearTimeout);
+  dev.sent = true;
+  dev.demo = [setTimeout(() => { if (dev.chosen) onLinkState(devLikely(dev.chosen) ? 'OK' : 'NOSPP'); }, 1500)];
+}
+
+function resetDevices() {
+  clearTimeout(dev.timer);
+  dev.demo.forEach(clearTimeout);
+  Object.assign(dev, { list: [], incoming: null, chosen: null, scanning: false });
+  Object.assign(link, { state: null, can2ip: null });
+  $('dlgDevices').close();
+  updateLinkCard();
+}
+
 // ======================= TRASPORTO: WI-FI =======================
 let wifiTimer = null, wifiSeq = -1;
 
@@ -798,7 +1180,9 @@ function startWifi() {
     try {
       const r = await fetch('/data', { cache: 'no-store' });
       const j = await r.json();
-      if (!j.can2ip) setStatus('Wi-Fi · cerco il CAN2IP…', 'wait');
+      if (j.link) onLinkState(j.link);
+      onCan2ip(j.can2ip);
+      if (!j.can2ip) setStatus('Wi-Fi · ' + linkShort(), 'wait');
       else if (j.age > 3000) setStatus('Wi-Fi · in attesa dati', 'wait');
       else setStatus('Wi-Fi · dati in arrivo', 'ok');
       if (j.frame && j.seq !== wifiSeq) { wifiSeq = j.seq; handleFrame(j.frame); }
@@ -816,7 +1200,7 @@ function startDemo() {
   transport = 'demo';
   showDash();
   setStatus('Modalità demo · dati simulati', 'wait');
-  const s = { t: 0, ot: 28, gt: 22, et: 30, dc: 64, rpm: 800, speed: 0, dr: 0, gear: 1 };
+  const s = { t: 0, ot: 28, gt: 22, et: 30, dc: 64, rpm: 800, speed: 0, dr: 0, gear: 1, tt: 180 };
   demoTimer = setInterval(() => {
     s.t += 0.5;
     // riscaldamento accelerato: ~90 secondi per arrivare in temperatura
@@ -824,16 +1208,19 @@ function startDemo() {
     s.ot = Math.min(96, s.ot + (s.ot < 60 ? 0.55 : 0.4));
     const otShow = s.t > 110 && s.t < 125 ? 133 : s.ot;   // demo: allarme olio caldo
     s.gt = Math.min(80, s.gt + 0.4);
-    const accel = Math.sin(s.t / 3) > 0.2;
-    s.rpm = Math.round(accel ? 1800 + Math.random() * 1400 : 900 + Math.random() * 300);
+    const parked = s.t > 135 && (s.t - 135) % 120 < 50;   // demo: arrivo e sosta di 50 s
+    const accel = !parked && Math.sin(s.t / 3) > 0.2;
+    s.tt += ((parked ? 170 : accel ? 620 : 420) - s.tt) * (parked ? 0.02 : 0.03);
+    s.rpm = Math.round(parked ? 800 + Math.random() * 20 : accel ? 1800 + Math.random() * 1400 : 900 + Math.random() * 300);
     s.speed = Math.max(0, Math.min(130, s.speed + (accel ? 2 : -1.5)));
+    if (parked) s.speed = 0;
     s.gear = Math.max(1, Math.min(8, Math.round(s.speed / 17) + 1));
     const boost = accel ? 0.6 + Math.random() * 0.8 : 0.1 * Math.random();
     if (s.t > 60 && s.t < 100) s.dr = Math.min(100, s.dr + 1.5); else s.dr = 0;
     s.dc = s.dr > 0 ? Math.max(5, s.dc - 1.2) : s.dc + 0.01;
     const frame = `[OP=${Math.round((accel ? 3.4 : 1.6) * 10)}|OT=${Math.round(otShow * 10)}|ET=${Math.round(s.et * 10)}` +
       `|DC=${Math.round(s.dc * 10)}|DR=${Math.round(s.dr)}|GT=${Math.round(s.gt * 10)}|OD=820|DT=${accel ? 2900 : 2400}` +
-      `|TB=${Math.round(boost * 10)}|TT=4250|BV=142|OBD=140|CT=225|GM=D|GS=${s.gear}|TH=${accel ? 45 : 5}` +
+      `|TB=${Math.round(boost * 10)}|TT=${Math.round(s.tt * 10)}|BV=142|OBD=140|CT=225|GM=${parked ? 'P' : 'D'}|GS=${parked ? '' : s.gear}|TH=${accel ? 45 : 5}` +
       `|TQ=${accel ? 320 : 40}|SP=${Math.round(s.speed)}|RP=${s.rpm}|M=0|RX=1960/1700|OK=1]`;
     handleFrame(frame);
   }, 500);
@@ -846,7 +1233,10 @@ function stopAll() {
   clearInterval(wifiTimer); clearInterval(demoTimer);
   transport = null;
   state.values = {}; state.raw = {}; state.phase = null; state.dpfActive = false;
+  resetDevices();
+  bridge = null;
   releaseAwake();
+  cool = newCool(); showCool(false);
   state.alarmKeys = {};
   $('alarmBox').classList.add('hidden');
   setStatus('Non collegato', '');
@@ -937,8 +1327,8 @@ function setSeg(id, v) {
   for (const b of $(id).querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === String(v));
   if (id === 'segDmode') {
     $('dmodeHint').textContent = String(v) === '1'
-      ? 'Sul CAN2IP imposta l\u2019opzione 6.5 su YES. Il ponte chiede i valori uno alla volta (lista PID Stage1): più lento, ma puoi usare valori che il flusso non ha.'
-      : 'Sul CAN2IP lascia l\u2019opzione 6.5 su NO. Il CAN2IP invia da solo i dati due volte al secondo. Consigliato.';
+      ? 'Sul CAN2IP imposta l\u2019opzione 6.5 su YES. È il modo indicato da Stage1 per le app esterne. Il ponte chiede i valori uno alla volta (lista PID Stage1): più lento, ma puoi usare valori che il flusso non ha.'
+      : 'Sul CAN2IP lascia l\u2019opzione 6.5 su NO. Il CAN2IP invia da solo i dati due volte al secondo. Se non arriva nulla, il ponte prova da solo la richiesta PID.';
     $('fieldPdelay').classList.toggle('hidden', String(v) !== '1');
   } else {
     $('omodeHint').textContent = String(v) === '1'
@@ -952,7 +1342,7 @@ function segValue(id) {
 }
 
 const LOCAL_FIELDS = [['setOilHot', 'oilHot'], ['setWaterHot', 'waterHot'], ['setGearHot', 'gearHot'],
-  ['setOilPressLow', 'oilPressLow'], ['setBattLow', 'battLow'], ['setColdRpm', 'coldRpm']];
+  ['setOilPressLow', 'oilPressLow'], ['setBattLow', 'battLow'], ['setColdRpm', 'coldRpm'], ['setTurboOff', 'turboOff']];
 
 function fillRangeTable() {
   $('rangeTable').innerHTML = '<tr><td></td><td class="label">Min</td><td class="label">Max</td></tr>' + Object.keys(DEFAULT_RANGES).map((k) => {
@@ -1059,7 +1449,7 @@ async function saveSettings() {
       if (!restart) toast('Impostazioni salvate');
       else if (goingWifi) toast('Salvato. Il ponte passa al Wi-Fi: collegati alla rete Giulia-Live e apri http://192.168.4.1');
       else if (goingBle) toast('Salvato. Il ponte passa al Bluetooth: riapri la pagina con Bluefy');
-      else toast('Salvato. Il ponte si riavvia e si ricollega al CAN2IP');
+      else toast('Salvato. Il ponte si riavvia');
     } catch (e) {
       toast('Non salvato: ' + (e.message || e));
     } finally {
@@ -1165,6 +1555,9 @@ function init() {
   $('btnRaw').addEventListener('click', openRaw);
   $('btnCloseRaw').addEventListener('click', () => $('dlgRaw').close());
   $('btnSettings').addEventListener('click', openSettings);
+  for (const id of ['btnDevices', 'btnLinkScan', 'btnSetScan']) $(id).addEventListener('click', openDevices);
+  $('btnScan').addEventListener('click', scanDevices);
+  $('btnCloseDevices').addEventListener('click', () => $('dlgDevices').close());
   $('btnSaveSettings').addEventListener('click', saveSettings);
   $('btnCloseSettings').addEventListener('click', () => $('dlgSettings').close());
   for (const id of ['segDmode', 'segOmode'])
