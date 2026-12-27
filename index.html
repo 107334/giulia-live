@@ -432,7 +432,7 @@ function updateRangeBar(k, v) {
 
 // ======================= STATO =======================
 const $ = (id) => document.getElementById(id);
-const state = { values: {}, raw: {}, lastFrame: '', lastFrameAt: 0, phase: null, dpfActive: false, alarmKeys: {} };
+const state = { values: {}, raw: {}, lastFrame: '', lastFrameAt: 0, phase: null, dpfActive: false, alarmKeys: {}, seen: {} };
 let transport = null;       // 'ble' | 'wifi' | 'demo'
 let recording = null;       // array di righe quando si registra
 let audioCtx = null;
@@ -471,6 +471,19 @@ function fmt(key, v, withUnit = true) {
   return withUnit ? s + (f.unit === '°' ? '°' : ' ' + f.unit) : s;
 }
 
+// Il CAN2IP risponde 0 per i valori non scelti nel suo menu 4 (non li legge dall'auto).
+// Finché uno di questi non cambia, meglio "–" che un falso zero.
+const ZERO_IF_MISSING = ['TQ', 'TH', 'CT'];
+function dropMissing() {
+  const v = state.values;
+  for (const k of ZERO_IF_MISSING) {
+    if (v[k]) state.seen[k] = true;
+    else if (v[k] === 0 && !state.seen[k]) v[k] = null;
+  }
+  // Batteria: se manca quella della centralina, vale la tensione alla presa OBD
+  if (!v.BV) v.BV = v.OBD > 5 ? v.OBD : null;
+}
+
 function handleFrame(frame) {
   const raw = parseFrame(frame);
   if (!Object.keys(raw).length) return;
@@ -478,6 +491,7 @@ function handleFrame(frame) {
   state.lastFrame = frame;
   state.lastFrameAt = Date.now();
   for (const k of Object.keys(raw)) state.values[k] = convert(k, raw[k]);
+  dropMissing();
   render();
   if (recording) {
     const row = { ora: new Date().toISOString() };
@@ -1232,7 +1246,7 @@ function stopAll() {
   try { if (bleDevice && bleDevice.gatt.connected) bleDevice.gatt.disconnect(); } catch (e) {}
   clearInterval(wifiTimer); clearInterval(demoTimer);
   transport = null;
-  state.values = {}; state.raw = {}; state.phase = null; state.dpfActive = false;
+  state.values = {}; state.raw = {}; state.seen = {}; state.phase = null; state.dpfActive = false;
   resetDevices();
   bridge = null;
   releaseAwake();
