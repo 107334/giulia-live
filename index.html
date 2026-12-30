@@ -355,6 +355,15 @@
   <div class="row"><button class="primary" id="btnCloseRaw">Chiudi</button></div>
 </dialog>
 
+<!-- Registrazione finita -->
+<dialog id="dlgRec">
+  <h2>Registrazione pronta</h2>
+  <p class="note" id="recInfo"></p>
+  <p class="label hint">Il file Excel contiene riepilogo, grafici e tutti i dati. Il CSV contiene solo i dati.</p>
+  <div class="row"><button id="btnRecCsv">CSV</button><button class="primary" id="btnRecXlsx" disabled>Excel con grafici</button></div>
+  <div class="row"><button id="btnCloseRec">Chiudi</button></div>
+</dialog>
+
 <div class="toast hidden" id="toast"></div>
 
 <script>
@@ -1257,7 +1266,429 @@ function stopAll() {
   showConnect();
 }
 
+// ======================= EXCEL =======================
+// Crea un file .xlsx (riepilogo, grafici, dati) da una registrazione, senza librerie esterne.
+// GiuliaExcel.build(rows, opts) -> Promise<Uint8Array>
+// rows: [{ t: Date, OT: 91.2, RP: 1500, GM: 'D', ... }]
+const GiuliaExcel = (() => {
+  // chiave: [nome, unità, decimali, testo?, scala da confermare?]
+  const F = {
+    OP: ['Pressione olio', 'bar', 1], OT: ['Olio motore', '°C', 0], ET: ['Liquido raffreddamento', '°C', 0],
+    GT: ['Olio cambio', '°C', 0, 0, 1], TB: ['Pressione turbo', 'bar', 1, 0, 1], TT: ['Temperatura turbo', '°C', 0, 0, 1],
+    DC: ['DPF intasato', '%', 1, 0, 1], DR: ['DPF rigenerazione', '%', 0, 0, 1], DT: ['Temperatura DPF', '°C', 0, 0, 1],
+    OD: ['Degrado olio', '%', 0, 0, 1], BV: ['Batteria', 'V', 1], OBD: ['Tensione presa OBD', 'V', 1, 0, 1],
+    CT: ['Abitacolo', '°C', 1, 0, 1], RP: ['Giri', 'giri/min', 0], SP: ['Velocità', 'km/h', 0, 0, 1],
+    TQ: ['Coppia', 'Nm', 0, 0, 1], TH: ['Acceleratore', '%', 0, 0, 1],
+    GM: ['Modo cambio', '', 0, 1], GS: ['Marcia', '', 0, 1], M: ['M (?)', '', 0, 1], RX: ['RX (?)', '', 0, 1], OK: ['OK (?)', '', 0, 1],
+  };
+  const RANGES = { OT: [90, 115, 1], ET: [80, 100, 1], GT: [60, 100, 1], OP: [1, 5.5], TB: [0, 1.8], DC: [0, 60], BV: [12.4, 14.8], RP: [650, 4500] };
+  const SETTINGS = { oilReady: 90, gearReady: 60, oilCold: 60, oilHot: 130, waterHot: 108, gearHot: 125, oilPressLow: 0.5, battLow: 11.8, coldRpm: 3000 };
+  const BLUE = '257DE0', ORANGE = 'F47230', AQUA = '00B894';
+
+  const esc = (s) => String(s).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const col = (i) => (i >= 26 ? String.fromCharCode(64 + Math.floor(i / 26)) : '') + String.fromCharCode(65 + i % 26);
+  const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+  const serial = (d) => (d.getTime() - d.getTimezoneOffset() * 60000) / 86400000 + 25569;
+  const pad = (n) => String(n).padStart(2, '0');
+
+  // ---------- celle e stili ----------
+  const FMT = { 0: '0', 1: '0.0', p: '0%', d: 'dd/mm/yyyy hh:mm:ss', g: 'General', m: '0.00' };
+  const styles = [];   // ogni stile: formato|font|riempimento|allineamento|bordo
+  function st(fmt = 'g', font = 0, fill = 0, al = '', bd = 0) {
+    const k = [fmt, font, fill, al, bd].join('|');
+    const i = styles.indexOf(k);
+    return i >= 0 ? i : styles.push(k) - 1;
+  }
+  // fonts: 0 normale, 1 grassetto, 2 titolo, 3 intestazione bianca, 4 modificabile (blu), 5 nota grigia
+  function stylesXml() {
+    const fonts = ['<color rgb="FF191919"/>|10', '<color rgb="FF191919"/>|10|b', '<color rgb="FF191919"/>|18|b',
+      '<color rgb="FFFFFFFF"/>|10|b', '<color rgb="FF0000FF"/>|10', '<color rgb="FF666666"/>|9'];
+    const keys = Object.keys(FMT);
+    const xf = styles.map((k) => {
+      const [f, fo, fi, al, bd] = k.split('|');
+      return `<xf numFmtId="${f === 'g' ? 0 : 170 + keys.indexOf(f)}" fontId="${fo}" fillId="${fi === '0' ? 0 : +fi + 1}" borderId="${bd}" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"${al.includes('w') ? ' wrapText="1"' : ''}${al.includes('r') ? ' horizontal="right"' : al.includes('c') ? ' horizontal="center"' : al.includes('i') ? ' horizontal="left" indent="1"' : al.includes('l') ? ' horizontal="left"' : ''}/></xf>`;
+    }).join('');
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+      `<numFmts count="${keys.length - 1}">${keys.filter((k) => k !== 'g').map((k) => `<numFmt numFmtId="${170 + keys.indexOf(k)}" formatCode="${FMT[k]}"/>`).join('')}</numFmts>` +
+      `<fonts count="${fonts.length}">${fonts.map((f) => { const [c, s, b] = f.split('|'); return `<font>${b ? '<b/>' : ''}<sz val="${s}"/>${c}<name val="Arial"/><family val="2"/></font>`; }).join('')}</fonts>` +
+      `<fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>` +
+      ['FF8B1A22', 'FFF3F3F3'].map((c) => `<fill><patternFill patternType="solid"><fgColor rgb="${c}"/><bgColor indexed="64"/></patternFill></fill>`).join('') + `</fills>` +
+      `<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top/><bottom style="thin"><color rgb="FFE2E2E2"/></bottom><diagonal/></border></borders>` +
+      `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>` +
+      `<cellXfs count="${styles.length}">${xf}</cellXfs>` +
+      `<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>` +
+      `<dxfs count="2"><dxf><font><b/><color rgb="FF9C1C1C"/></font><fill><patternFill><bgColor rgb="FFFBE3E3"/></patternFill></fill></dxf><dxf><font><color rgb="FF0B6B1B"/></font></dxf></dxfs></styleSheet>`;
+  }
+  // F(formula, valore già calcolato, matriciale?)
+  const fx = (f, v, arr) => ({ f, v, arr });
+  function cell(ref, v, s) {
+    if (v == null || v === '') return `<c r="${ref}" s="${s}"/>`;
+    if (typeof v === 'object') {
+      const tag = `<f${v.arr ? ` t="array" ref="${ref}"` : ''}>${esc(v.f)}</f>`;
+      return isNum(v.v) ? `<c r="${ref}" s="${s}">${tag}<v>${v.v}</v></c>` : `<c r="${ref}" s="${s}" t="str">${tag}<v>${esc(v.v)}</v></c>`;
+    }
+    if (isNum(v)) return `<c r="${ref}" s="${s}"><v>${v}</v></c>`;
+    return `<c r="${ref}" s="${s}" t="inlineStr"><is><t xml:space="preserve">${esc(v)}</t></is></c>`;
+  }
+  class Sheet {
+    constructor() { this.rows = new Map(); this.heights = {}; this.merges = []; }
+    set(c, r, v, s = st()) { if (!this.rows.has(r)) this.rows.set(r, []); this.rows.get(r).push([c, v, s]); }
+    xml({ cols, extraView = '', after = '', tail = '', grid = false, landscape = true }) {
+      const body = [...this.rows.keys()].sort((a, b) => a - b).map((r) =>
+        `<row r="${r}"${this.heights[r] ? ` ht="${this.heights[r]}" customHeight="1"` : ''}>${this.rows.get(r).sort((a, b) => a[0] - b[0]).map(([c, v, s]) => cell(col(c) + r, v, s)).join('')}</row>`).join('');
+      return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>` +
+        `<sheetViews><sheetView${grid ? '' : ' showGridLines="0"'} workbookViewId="0">${extraView}</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>` +
+        `<cols>${cols.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols><sheetData>${body}</sheetData>${after}` +
+        (this.merges.length ? `<mergeCells count="${this.merges.length}">${this.merges.map((m) => `<mergeCell ref="${m}"/>`).join('')}</mergeCells>` : '') +
+        `${tail.cf || ''}<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="${landscape ? 'landscape' : 'portrait'}" fitToWidth="1" fitToHeight="${tail.onePage ? 1 : 0}"/>${tail.end || ''}</worksheet>`;
+    }
+  }
+
+  // ---------- grafici ----------
+  const txt = (s, size, bold, c = '191919') => `<a:p><a:pPr><a:defRPr sz="${size}" b="${bold}"/></a:pPr><a:r><a:rPr lang="it-IT" sz="${size}" b="${bold}"><a:solidFill><a:srgbClr val="${c}"/></a:solidFill><a:latin typeface="Arial"/></a:rPr><a:t>${esc(s)}</a:t></a:r></a:p>`;
+  const title = (s, size, bold, c) => `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/>${txt(s, size, bold, c)}</c:rich></c:tx><c:overlay val="0"/></c:title>`;
+  const axisText = `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900"><a:solidFill><a:srgbClr val="666666"/></a:solidFill><a:latin typeface="Arial"/></a:defRPr></a:pPr><a:endParaRPr lang="it-IT"/></a:p></c:txPr>`;
+  const line = (c, w) => `<a:ln w="${w}" cap="rnd"><a:solidFill><a:srgbClr val="${c}"/></a:solidFill><a:round/></a:ln>`;
+  function numRef(ref, vals, fmt) {
+    let pts = '';
+    vals.forEach((v, i) => { if (isNum(v)) pts += `<c:pt idx="${i}"><c:v>${v}</c:v></c:pt>`; });
+    return `<c:numRef><c:f>${ref}</c:f><c:numCache><c:formatCode>${fmt}</c:formatCode><c:ptCount val="${vals.length}"/>${pts}</c:numCache></c:numRef>`;
+  }
+  function strRef(ref, vals) {
+    return `<c:strRef><c:f>${ref}</c:f><c:strCache><c:ptCount val="${vals.length}"/>${vals.map((v, i) => `<c:pt idx="${i}"><c:v>${esc(v)}</c:v></c:pt>`).join('')}</c:strCache></c:strRef>`;
+  }
+  function chartXml(ch) {
+    const bar = ch.kind === 'bar';
+    const sers = ch.series.map((s, i) => {
+      const head = `<c:ser><c:idx val="${i}"/><c:order val="${i}"/><c:tx>${strRef(s.nameRef, [s.name])}</c:tx>`;
+      if (bar) return head + `<c:spPr><a:solidFill><a:srgbClr val="${s.color}"/></a:solidFill></c:spPr><c:invertIfNegative val="0"/>` +
+        `<c:dLbls><c:numFmt formatCode="0%" sourceLinked="0"/><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>${axisText}<c:dLblPos val="outEnd"/><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>` +
+        `<c:cat>${strRef(s.xRef, s.x)}</c:cat><c:val>${numRef(s.yRef, s.y, '0%')}</c:val></c:ser>`;
+      const look = ch.kind === 'dots'
+        ? `<c:spPr><a:ln w="19050"><a:noFill/></a:ln></c:spPr><c:marker><c:symbol val="circle"/><c:size val="6"/><c:spPr><a:solidFill><a:srgbClr val="${s.color}"><a:alpha val="55000"/></a:srgbClr></a:solidFill><a:ln><a:noFill/></a:ln></c:spPr></c:marker>`
+        : `<c:spPr>${line(s.color, 22225)}</c:spPr><c:marker><c:symbol val="none"/></c:marker>`;
+      return head + look + `<c:xVal>${numRef(s.xRef, s.x, 'General')}</c:xVal><c:yVal>${numRef(s.yRef, s.y, 'General')}</c:yVal><c:smooth val="0"/></c:ser>`;
+    }).join('');
+    const grid = `<c:majorGridlines><c:spPr>${line('E5E5E5', 6350)}</c:spPr></c:majorGridlines>`;
+    const scale = (o = {}) => `<c:scaling><c:orientation val="minMax"/>${isNum(o.max) ? `<c:max val="${o.max}"/>` : ''}${isNum(o.min) ? `<c:min val="${o.min}"/>` : ''}</c:scaling>`;
+    const ax = (tag, id, cross, pos, o) => `<c:${tag}><c:axId val="${id}"/>${scale(o)}<c:delete val="0"/><c:axPos val="${pos}"/>${o.grid ? grid : ''}${o.title ? title(o.title, 900, 0, '666666') : ''}` +
+      `<c:numFmt formatCode="${o.fmt || 'General'}" sourceLinked="0"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="low"/><c:spPr>${line('BFBFBF', 9525)}</c:spPr>${axisText}<c:crossAx val="${cross}"/>`;
+    const xAx = bar ? ax('catAx', 1, 2, 'b', { title: ch.xTitle }) + `<c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/></c:catAx>`
+      : ax('valAx', 1, 2, 'b', { title: ch.xTitle, max: ch.xMax, min: ch.xMin }) + `<c:crosses val="min"/><c:crossBetween val="midCat"/>${ch.xStep ? `<c:majorUnit val="${ch.xStep}"/>` : ''}</c:valAx>`;
+    const yAx = ax('valAx', 2, 1, 'l', { title: ch.yTitle, grid: true, fmt: ch.yFmt, min: ch.yMin, max: ch.yMax }) + `<c:crosses val="min"/><c:crossBetween val="${bar ? 'between' : 'midCat'}"/></c:valAx>`;
+    const plot = bar ? `<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:varyColors val="0"/>${sers}<c:gapWidth val="60"/><c:axId val="1"/><c:axId val="2"/></c:barChart>`
+      : `<c:scatterChart><c:scatterStyle val="lineMarker"/><c:varyColors val="0"/>${sers}<c:axId val="1"/><c:axId val="2"/></c:scatterChart>`;
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><c:roundedCorners val="0"/>` +
+      `<c:chart>${title(ch.title, 1200, 1)}<c:autoTitleDeleted val="0"/><c:plotArea><c:layout/>${plot}${xAx}${yAx}</c:plotArea>` +
+      (ch.series.length > 1 ? `<c:legend><c:legendPos val="t"/><c:overlay val="0"/>${axisText}</c:legend>` : '') +
+      `<c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart><c:spPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>${line('E2E2E2', 9525)}</c:spPr></c:chartSpace>`;
+  }
+
+  // ---------- zip ----------
+  let crcT;
+  function crc32(b) {
+    if (!crcT) crcT = Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xEDB88320 ^ (n >>> 1) : n >>> 1; return n >>> 0; });
+    let c = 0xFFFFFFFF;
+    for (let i = 0; i < b.length; i++) c = crcT[(c ^ b[i]) & 255] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+  async function deflate(b) {
+    try {   // iOS 16.4+; altrimenti il file resta non compresso, ma valido
+      const s = new Blob([b]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+      return new Uint8Array(await new Response(s).arrayBuffer());
+    } catch (e) { return null; }
+  }
+  async function zip(files) {
+    const parts = [], central = [];
+    let off = 0;
+    for (const [name, text] of files) {
+      const n = new TextEncoder().encode(name), raw = new TextEncoder().encode(text);
+      const z = await deflate(raw), data = z || raw;
+      const h = new DataView(new ArrayBuffer(26));
+      h.setUint16(0, 20, true); h.setUint16(4, z ? 8 : 0, true); h.setUint16(8, 0x21, true);
+      h.setUint32(10, crc32(raw), true); h.setUint32(14, data.length, true); h.setUint32(18, raw.length, true); h.setUint16(22, n.length, true);
+      const common = new Uint8Array(h.buffer);
+      parts.push(Uint8Array.of(0x50, 0x4B, 3, 4), common, n, data);
+      const tail = new DataView(new ArrayBuffer(14));
+      tail.setUint32(10, off, true);
+      central.push(Uint8Array.of(0x50, 0x4B, 1, 2, 20, 0), common, new Uint8Array(tail.buffer), n);
+      off += 30 + n.length + data.length;
+    }
+    const cd = central.reduce((a, b) => a + b.length, 0);
+    const e = new DataView(new ArrayBuffer(22));
+    e.setUint32(0, 0x06054B50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true);
+    e.setUint32(12, cd, true); e.setUint32(16, off, true);
+    const all = [...parts, ...central, new Uint8Array(e.buffer)];
+    const out = new Uint8Array(all.reduce((a, b) => a + b.length, 0));
+    let p = 0;
+    for (const b of all) { out.set(b, p); p += b.length; }
+    return out;
+  }
+
+  // ---------- costruzione ----------
+  async function build(rows, opts = {}) {
+    const S = { ...SETTINGS, ...(opts.settings || {}) };
+    const R = {};
+    for (const k of Object.keys(RANGES)) { const o = (opts.ranges || {})[k]; R[k] = o ? [o.min, o.max, RANGES[k][2]] : RANGES[k]; }
+    rows = rows.filter((r) => r.t instanceof Date && !isNaN(r.t)).sort((a, b) => a.t - b.t);
+    if (!rows.length) throw new Error('nessuna riga valida');
+    styles.length = 0; st();
+    const n = rows.length, last = n + 1;
+    const has = (k) => rows.some((r) => r[k] != null && r[k] !== '');
+    const keys = Object.keys(F).filter(has);
+    const missing = ['OT', 'OP', 'ET', 'GT', 'TB', 'TT', 'DC', 'BV', 'CT', 'RP', 'SP', 'TQ', 'TH'].filter((k) => !has(k));
+    const PAUSE = 5, ENG = 400;
+    const t0 = serial(rows[0].t);
+    const ser = rows.map((r) => serial(r.t));
+    const min = ser.map((x) => (x - t0) * 1440);
+    const step = ser.map((x, i) => i ? Math.min((x - ser[i - 1]) * 86400, PAUSE) : 0);
+    const val = (k) => rows.map((r) => isNum(r[k]) ? r[k] : null);
+    const V = {};
+    for (const k of keys) if (!F[k][3]) V[k] = val(k);
+    // marcia: numero quando possibile
+    if (keys.includes('GS')) V.GS = rows.map((r) => /^\d+$/.test(String(r.GS ?? '')) ? +r.GS : null);
+    const cIdx = {};
+    keys.forEach((k, i) => { cIdx[k] = 3 + i; });
+    const rng = (c) => `Dati!$${c}$2:$${c}$${last}`;
+    const RG = (k) => rng(col(cIdx[k]));
+    const T = rng('B'), P = rng('C');
+    const sum = (f) => { let s = 0; for (let i = 0; i < n; i++) if (f(i)) s += step[i]; return s; };
+
+    // ----- Dati -----
+    const D = new Sheet();
+    const hd = st('g', 3, 1, 'wc');
+    ['Ora', 'Minuti', 'Passo (s)', ...keys.map((k) => F[k][0] + (F[k][1] ? ` (${F[k][1]})` : ''))].forEach((h, i) => D.set(i, 1, h, hd));
+    D.heights[1] = 42;
+    const sd = st('d'), sm = st('m'), s1 = st('1');
+    rows.forEach((r, i) => {
+      const q = i + 2;
+      D.set(0, q, ser[i], sd);
+      D.set(1, q, fx(`(A${q}-$A$2)*1440`, min[i]), sm);
+      D.set(2, q, i ? fx(`MIN((A${q}-A${q - 1})*86400,Riepilogo!$B$PAUSA)`, step[i]) : 0, s1);
+      for (const k of keys) {
+        const v = F[k][3] ? (k === 'GS' && V.GS[i] != null ? V.GS[i] : r[k]) : V[k][i];
+        D.set(cIdx[k], q, v, F[k][3] ? st('g', 0, 0, 'c') : st(String(F[k][2])));
+      }
+    });
+
+    // ----- Riepilogo -----
+    const A = new Sheet();
+    const sec = st('g', 3, 1), head = st('g', 1, 2, 'w'), headR = st('g', 1, 2, 'wr');
+    const lab = st('g', 0, 0, '', 1), res = st('g', 0, 0, 'i', 1), headI = st('g', 1, 2, 'wi'), note = st('g', 5, 0, 'wl');
+    const num = (f) => st(f, 0, 0, 'r', 1), inp = (f) => st(f, 4, 0, 'r', 1);
+    const W = 10;
+    let r = 1;
+    const section = (t) => { for (let i = 0; i < W; i++) A.set(i, r, i ? null : t, sec); A.heights[r] = 20; r++; };
+    const wide = (text, h) => { A.set(0, r, text, note); A.merges.push(`A${r}:${col(W - 1)}${r}`); A.heights[r] = h || 15; r++; };
+    A.set(0, r, 'Giulia Live · registrazione', st('g', 2)); A.heights[r] = 30; r++;
+    wide(opts.subtitle || 'Le celle con il numero blu sono soglie: se le cambi, il file si ricalcola.');
+    r++;
+
+    const pRow = {};      // righe dei parametri, scritte in fondo ma usate prima
+    const EN = '$B$MOTORE';
+    const engOn = V.RP && V.RP.some((x) => x > ENG);
+    const on = (i) => !engOn || V.RP[i] > ENG;
+    const crit = engOn ? `,${RG('RP')},">"&${EN}` : '';
+
+    section('Viaggio');
+    const kv = (l, v, f, extra) => { A.set(0, r, l, lab); A.set(1, r, v, num(f)); if (extra) A.set(2, r, extra, note); r++; return r - 1; };
+    kv('Inizio', fx('Dati!$A$2', ser[0]), 'd');
+    kv('Fine', fx(`Dati!$A$${last}`, ser[n - 1]), 'd');
+    const rDur = kv('Durata (minuti)', fx(`MAX(${T})`, min[n - 1]), '1');
+    if (V.SP) {
+      const km = V.SP.reduce((a, v, i) => a + (v || 0) * step[i], 0) / 3600, tot = step.reduce((a, b) => a + b, 0);
+      const rk = kv('Distanza stimata (km)', fx(`SUMPRODUCT(${RG('SP')},${P})/3600`, km), '1');
+      kv('Velocità media (km/h)', fx(`IF(SUM(${P})=0,0,B${rk}/SUM(${P})*3600)`, tot ? km / tot * 3600 : 0), '0');
+    }
+    kv('Righe registrate', fx(`COUNT(${rng('A')})`, n), '0');
+    if (missing.length) { wide('Senza dati in questa registrazione: ' + missing.map((k) => F[k][0]).join(', ') + '.'); }
+    r++;
+
+    // riscaldamento
+    const warm = [['OT', S.oilReady], ['GT', S.gearReady]].filter(([k]) => V[k]);
+    if (warm.length) {
+      section('Riscaldamento');
+      ['', 'All\u2019inizio (°C)', 'Alla fine (°C)', 'Pronto a (°C)', 'Pronto dopo (minuti)'].forEach((h, i) => A.set(i, r, h, i ? headR : head));
+      A.heights[r] = 30; r++;
+      for (const [k, th] of warm) {
+        const v = V[k], nn = v.filter((x) => x != null), hit = v.findIndex((x) => x != null && x >= th);
+        A.set(0, r, F[k][0], lab);
+        A.set(1, r, fx(`INDEX(${RG(k)},MATCH(TRUE,INDEX(ISNUMBER(${RG(k)}),0),0))`, nn[0]), num('0'));
+        A.set(2, r, fx(`LOOKUP(9E+99,${RG(k)})`, nn[nn.length - 1]), num('0'));
+        A.set(3, r, th, inp('0'));
+        A.set(4, r, fx(`IF(COUNTIF(${RG(k)},">="&D${r})=0,"non raggiunto",MIN(IF(ISNUMBER(${RG(k)}),IF(${RG(k)}>=D${r},${T}))))`, hit < 0 ? 'non raggiunto' : min[hit], true), num('1'));
+        r++;
+      }
+      r++;
+    }
+
+    // sensori
+    section('Sensori' + (engOn ? ' (a motore acceso)' : ''));
+    ['Sensore', 'Unità', 'Minimo', 'Media', 'Massimo', 'Ottimale da', 'Ottimale a', 'Tempo sotto', 'Tempo sopra', 'Esito'].forEach((h, i) => A.set(i, r, h, i === 9 ? headI : i > 1 ? headR : head));
+    A.heights[r] = 30; r++;
+    const s0 = r;
+    const order = ['OT', 'ET', 'GT', 'OP', 'TB', 'TT', 'RP', 'SP', 'BV', 'DC', 'DR', 'DT', 'OD', 'TH', 'TQ', 'CT'].filter((k) => V[k]);
+    for (const k of order) {
+      const [name, unit, dec, , guess] = F[k], X = RG(k), v = V[k];
+      const ok = v.map((x, i) => x != null && on(i));
+      const vv = v.filter((_, i) => ok[i]);
+      const cond = `ISNUMBER(${X})`, wrap = (fn) => `IF($CNT=0,"–",${fn}(IF(${cond},${engOn ? `IF(${RG('RP')}>${EN},${X})` : X})))`.replace('$CNT', `COUNTIFS(${X},">-1E+99"${crit})`);
+      const g = (x) => vv.length ? x() : '–';
+      A.set(0, r, name + (guess ? ' *' : ''), lab);
+      A.set(1, r, unit, lab);
+      A.set(2, r, fx(wrap('MIN'), g(() => vv.reduce((a, b) => Math.min(a, b))), true), num(String(dec)));
+      A.set(3, r, fx(wrap('AVERAGE'), g(() => vv.reduce((a, b) => a + b, 0) / vv.length), true), num(k === 'OP' || k === 'TB' || k === 'BV' ? '1' : String(dec)));
+      A.set(4, r, fx(wrap('MAX'), g(() => vv.reduce((a, b) => Math.max(a, b))), true), num(String(dec)));
+      if (R[k]) {
+        const [lo, hi, temp] = R[k];
+        const f = lo % 1 || hi % 1 ? '1' : '0';
+        A.set(5, r, lo, inp(f)); A.set(6, r, hi, inp(f));
+        const den = sum((i) => ok[i]), below = sum((i) => ok[i] && v[i] < lo), above = sum((i) => ok[i] && v[i] > hi);
+        const denF = `SUMIFS(${P},${X},">-1E+99"${crit})`;
+        A.set(7, r, fx(`IF(${denF}=0,0,SUMIFS(${P},${X},"<"&F${r}${crit})/${denF})`, den ? below / den : 0), num('p'));
+        A.set(8, r, fx(`IF(${denF}=0,0,SUMIFS(${P},${X},">"&G${r}${crit})/${denF})`, den ? above / den : 0), num('p'));
+        const lw = temp ? 'In parte freddo' : 'A tratti sotto';
+        A.set(9, r, fx(`IF(I${r}>0,"A tratti sopra",IF(H${r}>0,"${lw}","Nella norma"))`, above > 0 ? 'A tratti sopra' : below > 0 ? lw : 'Nella norma'), res);
+      } else for (let i = 5; i < 10; i++) A.set(i, r, null, lab);
+      r++;
+    }
+    const s9 = r - 1;
+    if (order.some((k) => F[k][4])) wide('* Scala o significato della sigla ancora da confermare con Stage1.');
+    wide('Gli intervalli ottimali sono indicativi, non dati ufficiali Alfa Romeo. "Tempo sotto/sopra" è la quota del tempo fuori intervallo.');
+    r++;
+
+    // allarmi
+    const al = [
+      ['Olio motore troppo caldo', 'OT', '>', S.oilHot], ['Liquido troppo caldo', 'ET', '>', S.waterHot], ['Olio cambio troppo caldo', 'GT', '>', S.gearHot],
+      ['Pressione olio bassa', 'OP', '<', S.oilPressLow], ['Batteria bassa', 'BV', '<', S.battLow], ['Giri alti a motore freddo', 'RP', '>', S.coldRpm],
+    ].filter(([, k]) => V[k] && (k !== 'RP' || V.OT) && (k !== 'OP' || engOn));
+    let a0 = 0, a9 = 0;
+    if (al.length) {
+      section('Allarmi');
+      ['Allarme', 'Unità', 'Soglia', 'Secondi oltre', 'Esito'].forEach((h, i) => A.set(i, r, h, i === 4 ? headI : i > 1 ? headR : head));
+      r++; a0 = r;
+      for (const [name, k, op, th] of al) {
+        const cold = name.includes('freddo'), eng = k === 'OP';
+        const secs = sum((i) => V[k][i] != null && (op === '>' ? V[k][i] > th : V[k][i] < th) && (!cold || (V.OT[i] != null && V.OT[i] < S.oilCold)) && (!eng || on(i)));
+        A.set(0, r, name, lab); A.set(1, r, F[k][1], lab); A.set(2, r, th, inp(th % 1 ? '1' : '0'));
+        A.set(3, r, fx(`SUMIFS(${P},${RG(k)},"${op}"&C${r}${cold ? `,${RG('OT')},"<"&$B$FREDDO` : ''}${eng ? crit : ''})`, secs), num('0'));
+        A.set(4, r, fx(`IF(D${r}>0,"Da controllare","Nessuno")`, secs > 0 ? 'Da controllare' : 'Nessuno'), res);
+        r++;
+      }
+      a9 = r - 1; r++;
+    }
+
+    // distribuzioni (usate dai grafici a barre)
+    const charts = [];
+    const dist = (titleTxt, chartTitle, xTitle, k, bands, label) => {
+      const X = RG(k), v = V[k], den = sum((i) => v[i] != null && on(i));
+      if (!den) return;
+      section(titleTxt);
+      [label, 'Secondi', 'Quota'].forEach((h, i) => A.set(i, r, h, i ? headR : head)); r++;
+      const b0 = r, b9 = r + bands.length - 1, y = [];
+      bands.forEach(([name, lo, hi]) => {
+        const s = sum((i) => v[i] != null && on(i) && v[i] >= lo && v[i] < hi);
+        A.set(0, r, name, lab);
+        A.set(1, r, fx(`SUMIFS(${P},${X},">=${lo}"${hi < 1e9 ? `,${X},"<${hi}"` : ''}${crit})`, s), num('0'));
+        A.set(2, r, fx(`IF(SUM($B$${b0}:$B$${b9})=0,0,B${r}/SUM($B$${b0}:$B$${b9}))`, s / den), num('p'));
+        y.push(s / den); r++;
+      });
+      charts.push({ kind: 'bar', title: chartTitle, xTitle, yFmt: '0%', yMin: 0,
+        series: [{ name: 'Quota', nameRef: `Riepilogo!$C$${b0 - 1}`, xRef: `Riepilogo!$A$${b0}:$A$${b9}`, x: bands.map((b) => b[0]), yRef: `Riepilogo!$C$${b0}:$C$${b9}`, y, color: BLUE }] });
+      r++;
+    };
+    if (V.RP) dist('Tempo per fascia di giri', 'Quota di tempo per fascia di giri', 'Giri/min', 'RP', [['sotto 1000', 0, 1000], ['1000–1500', 1000, 1500], ['1500–2000', 1500, 2000], ['2000–2500', 2000, 2500], ['2500–3000', 2500, 3000], ['3000–3500', 3000, 3500], ['oltre 3500', 3500, 1e9]], 'Giri/min');
+    if (V.GS) dist('Tempo per marcia', 'Quota di tempo per marcia', 'Marcia', 'GS', [1, 2, 3, 4, 5, 6, 7, 8].map((g) => [g + 'ª', g, g + 1]), 'Marcia');
+
+    section('Parametri di calcolo');
+    const par = (id, l, v, extra) => { pRow[id] = r; A.set(0, r, l, lab); A.set(1, r, v, inp('0')); A.set(2, r, extra, st('g', 5, 0, 'i')); A.merges.push(`C${r}:${col(W - 1)}${r}`); r++; };
+    par('MOTORE', 'Motore acceso oltre (giri)', ENG, 'I sensori si valutano solo sopra questi giri.');
+    par('FREDDO', 'Olio freddo sotto (°C)', S.oilCold, 'Usato per "Giri alti a motore freddo".');
+    par('PAUSA', 'Pausa massima tra due righe (s)', PAUSE, 'Se i dati si interrompono, il tempo mancante non viene contato oltre questo limite.');
+    const fill = (x) => x.replace(/\$B\$(MOTORE|FREDDO|PAUSA)/g, (_, id) => `$B$${pRow[id]}`);
+
+    // ----- Grafici -----
+    const nameRef = (k) => `Dati!$${col(cIdx[k])}$1`;
+    const full = (k) => F[k][0] + (F[k][1] ? ` (${F[k][1]})` : '');
+    const xMax = Math.max(0.5, Math.ceil(min[n - 1] * 2) / 2);
+    const xStep = [0.5, 1, 2, 5, 10, 15, 30, 60, 120].find((s) => xMax / s <= 10) || 240;
+    const COLORS = [BLUE, ORANGE, AQUA];
+    const time = (t, yTitle, ks, o = {}) => {
+      ks = ks.filter((k) => V[k]);
+      if (!ks.length) return null;
+      return { kind: 'line', title: t, yTitle, xTitle: 'Minuti dall\u2019inizio', xMin: 0, xMax, xStep, ...o,
+        series: ks.map((k, i) => ({ name: full(k), nameRef: nameRef(k), xRef: T, x: min, yRef: RG(k), y: V[k], color: COLORS[i] })) };
+    };
+    const seq = [
+      time('Temperature: olio motore, liquido e olio cambio', '°C', ['OT', 'ET', 'GT']),
+      time('Pressione olio', 'bar', ['OP'], { yMin: 0 }),
+      time('Velocità', 'km/h', ['SP'], { yMin: 0 }),
+      time('Giri motore', 'giri/min', ['RP'], { yMin: 0 }),
+      time('Pressione turbo', 'bar', ['TB'], { yMin: 0 }),
+      time('Temperature: turbo e DPF', '°C', ['TT', 'DT']),
+      time('Tensione batteria', 'V', ['BV'], { yFmt: '0.0' }),
+      time('Intasamento DPF', '%', ['DC'], { yFmt: '0.0' }),
+      V.DR && V.DR.some((x) => x > 0) ? time('Rigenerazione DPF', '%', ['DR'], { yMin: 0 }) : null,
+      time('Coppia', 'Nm', ['TQ']), time('Acceleratore', '%', ['TH'], { yMin: 0 }),
+      V.OP && V.RP ? { kind: 'dots', title: 'Pressione olio in base ai giri', yTitle: 'bar', xTitle: 'Giri/min', yMin: 0,
+        xMin: 500, xMax: Math.max(1000, Math.ceil(V.RP.reduce((a, b) => Math.max(a, b || 0), 0) / 500) * 500), xStep: 500,
+        series: [{ name: full('OP'), nameRef: nameRef('OP'), xRef: RG('RP'), x: V.RP, yRef: RG('OP'), y: V.OP, color: BLUE }] } : null,
+      ...charts,
+    ].filter(Boolean);
+    const G = new Sheet();
+    G.set(0, 1, 'Grafici', st('g', 2)); G.heights[1] = 30;
+    const CW = 6100000, CH = 3240000, GAP = 150000, TOP = 480000;
+    const anchors = seq.map((_, i) => `<xdr:absoluteAnchor><xdr:pos x="${120000 + (i % 2) * (CW + GAP)}" y="${TOP + Math.floor(i / 2) * (CH + GAP)}"/><xdr:ext cx="${CW}" cy="${CH}"/><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="${i + 2}" name="Grafico ${i + 1}" descr="${esc(seq[i].title)}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId${i + 1}"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:absoluteAnchor>`).join('');
+
+    // ----- pacchetto -----
+    const H = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+    const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships', PK = 'http://schemas.openxmlformats.org/package/2006/relationships';
+    const CT = 'application/vnd.openxmlformats-officedocument.';
+    const cf = (ref, tl, word, id, p) => `<conditionalFormatting sqref="${ref}"><cfRule type="expression" dxfId="${id}" priority="${p}"><formula>${tl}="${word}"</formula></cfRule></conditionalFormatting>`;
+    const cfs = cf(`J${s0}:J${s9}`, `J${s0}`, 'A tratti sopra', 0, 1).replace(/"(A tratti sopra)"/, '&quot;$1&quot;') +
+      (a0 ? cf(`E${a0}:E${a9}`, `E${a0}`, 'Da controllare', 0, 2).replace(/"(Da controllare)"/, '&quot;$1&quot;') : '');
+    const files = [
+      ['[Content_Types].xml', `${H}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${CT}spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="${CT}spreadsheetml.styles+xml"/>${[1, 2, 3].map((i) => `<Override PartName="/xl/worksheets/sheet${i}.xml" ContentType="${CT}spreadsheetml.worksheet+xml"/>`).join('')}<Override PartName="/xl/drawings/drawing1.xml" ContentType="${CT}drawing+xml"/>${seq.map((_, i) => `<Override PartName="/xl/charts/chart${i + 1}.xml" ContentType="${CT}drawingml.chart+xml"/>`).join('')}</Types>`],
+      ['_rels/.rels', `${H}<Relationships xmlns="${PK}"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+      ['xl/workbook.xml', `${H}<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="${REL}"><bookViews><workbookView activeTab="0"/></bookViews><sheets><sheet name="Riepilogo" sheetId="1" r:id="rId1"/><sheet name="Grafici" sheetId="2" r:id="rId2"/><sheet name="Dati" sheetId="3" r:id="rId3"/></sheets><definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="2" hidden="1">Dati!$A$1:$${col(2 + keys.length)}$${last}</definedName><definedName name="_xlnm.Print_Titles" localSheetId="2">Dati!$1:$1</definedName></definedNames><calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`],
+      ['xl/_rels/workbook.xml.rels', `${H}<Relationships xmlns="${PK}">${[1, 2, 3].map((i) => `<Relationship Id="rId${i}" Type="${REL}/worksheet" Target="worksheets/sheet${i}.xml"/>`).join('')}<Relationship Id="rId4" Type="${REL}/styles" Target="styles.xml"/></Relationships>`],
+      ['xl/worksheets/sheet1.xml', fill(A.xml({ cols: [31, 19, 13, 13, 16, 12, 12, 12, 12, 17], tail: { cf: cfs }, landscape: false }))],
+      ['xl/worksheets/sheet2.xml', G.xml({ cols: [12], tail: { onePage: true, end: '<drawing r:id="rId1"/>' }, landscape: false })],
+      ['xl/worksheets/_rels/sheet2.xml.rels', `${H}<Relationships xmlns="${PK}"><Relationship Id="rId1" Type="${REL}/drawing" Target="../drawings/drawing1.xml"/></Relationships>`],
+      ['xl/worksheets/sheet3.xml', fill(D.xml({ grid: true, cols: [20, 9, 9, ...keys.map(() => 14)], extraView: '<pane xSplit="1" ySplit="1" topLeftCell="B2" activePane="bottomRight" state="frozen"/>', after: `<autoFilter ref="A1:${col(2 + keys.length)}${last}"/>` }))],
+      ['xl/drawings/drawing1.xml', `${H}<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="${REL}">${anchors}</xdr:wsDr>`],
+      ['xl/drawings/_rels/drawing1.xml.rels', `${H}<Relationships xmlns="${PK}">${seq.map((_, i) => `<Relationship Id="rId${i + 1}" Type="${REL}/chart" Target="../charts/chart${i + 1}.xml"/>`).join('')}</Relationships>`],
+      ...seq.map((c, i) => [`xl/charts/chart${i + 1}.xml`, chartXml(c)]),
+    ];
+    files.splice(3, 0, ['xl/styles.xml', stylesXml()]);
+    return zip(files);
+  }
+
+  // ---------- lettura CSV dell'app ----------
+  function parseCsv(text) {
+    const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter((l) => l.trim());
+    const head = (lines.shift() || '').split(';').map((h) => h.trim().replace(/^"|"$/g, '').split(' ')[0]);
+    if (head[0] !== 'ora' || lines.length === 0) throw new Error('non è una registrazione di Giulia Live');
+    const rows = lines.map((l) => {
+      const c = l.split(';'), o = { t: new Date(c[0]) };
+      head.forEach((k, i) => {
+        if (!i || !F[k] || c[i] == null || c[i] === '') return;
+        if (F[k][3]) { o[k] = c[i]; return; }
+        const x = Number(c[i].replace(',', '.'));
+        if (Number.isFinite(x)) o[k] = x;
+      });
+      return o;
+    }).filter((o) => !isNaN(o.t));
+    if (!rows.length) throw new Error('nessuna riga con un orario leggibile. Se il CSV è stato aperto e salvato con Excel, usa l\u2019originale');
+    return rows;
+  }
+  const fileName = (d) => `giulia-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}-${pad(d.getMinutes())}.xlsx`;
+  return { build, parseCsv, fileName, MIME: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+})();
+
 // ======================= REGISTRAZIONE =======================
+let lastRec = null;   // { rows, name, xlsx } dell'ultima registrazione
+
 async function toggleRecording() {
   if (!recording) {
     recording = [];
@@ -1271,13 +1702,35 @@ async function toggleRecording() {
   $('btnRec').classList.remove('rec');
   $('btnRec').textContent = '● Registra';
   if (!rows.length) { toast('Nessun dato registrato'); return; }
+
+  // L'Excel si prepara subito: così il tocco sul pulsante apre direttamente la condivisione
+  const data = rows.map(({ ora, ...v }) => ({ ...v, t: new Date(ora) }));
+  const rec = lastRec = { rows, name: GiuliaExcel.fileName(data[0].t), xlsx: null };
+  const mins = Math.max(1, Math.round((data[data.length - 1].t - data[0].t) / 60000));
+  $('recInfo').textContent = `${rows.length} righe, circa ${mins} ${mins === 1 ? 'minuto' : 'minuti'}. Preparo il file Excel…`;
+  $('btnRecXlsx').disabled = true;
+  $('dlgRec').showModal();
+  try {
+    rec.xlsx = await GiuliaExcel.build(data, { settings, ranges: settings.ranges });
+    if (rec !== lastRec) return;
+    $('recInfo').textContent = $('recInfo').textContent.replace(' Preparo il file Excel…', '');
+    $('btnRecXlsx').disabled = false;
+  } catch (e) {
+    if (rec === lastRec) $('recInfo').textContent = 'Excel non riuscito (' + (e.message || e) + '). Puoi salvare il CSV.';
+  }
+}
+
+function recordingCsv(rows) {
   const keys = ['ora', ...Object.keys(FIELDS).filter((k) => rows.some((r) => k in r))];
   const head = keys.map((k) => k === 'ora' ? 'ora' : `${k} ${FIELDS[k].label}${FIELDS[k].unit ? ' (' + FIELDS[k].unit + ')' : ''}`);
-  const lines = [head.join(';')];
-  for (const r of rows) lines.push(keys.map((k) => r[k] ?? '').join(';'));
-  const name = 'giulia-' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.csv';
-  const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
-  const file = new File([blob], name, { type: 'text/csv' });
+  // Virgola decimale e BOM: Excel in italiano altrimenti legge 4.6 come una data
+  const out = (v) => typeof v === 'number' ? String(v).replace('.', ',') : v ?? '';
+  return '\uFEFF' + [head.join(';'), ...rows.map((r) => keys.map((k) => out(r[k])).join(';'))].join('\r\n');
+}
+
+async function saveFile(content, name, type) {
+  const blob = new Blob([content], { type });
+  const file = new File([blob], name, { type });
   try {
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       await navigator.share({ files: [file], title: name });
@@ -1566,6 +2019,9 @@ function init() {
   $('btnDemo').addEventListener('click', () => { unlockAudio(); startDemo(); });
   $('btnDisconnect').addEventListener('click', stopAll);
   $('btnRec').addEventListener('click', toggleRecording);
+  $('btnRecXlsx').addEventListener('click', () => saveFile(lastRec.xlsx, lastRec.name, GiuliaExcel.MIME));
+  $('btnRecCsv').addEventListener('click', () => saveFile(recordingCsv(lastRec.rows), lastRec.name.replace('.xlsx', '.csv'), 'text/csv'));
+  $('btnCloseRec').addEventListener('click', () => $('dlgRec').close());
   $('btnRaw').addEventListener('click', openRaw);
   $('btnCloseRaw').addEventListener('click', () => $('dlgRaw').close());
   $('btnSettings').addEventListener('click', openSettings);
